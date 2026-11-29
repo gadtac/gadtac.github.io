@@ -928,7 +928,7 @@ const translations = {
     "language.ko": "한국어",
     "language.ja": "日本語",
     "legal.privacyPolicy": "개인정보 처리방침",
-    "legal.readPolicy": "계속하기 전에 개인정보 처리방침을 확인해 주세요.",
+    "legal.readPolicy": "계속하기 전에 개인정보 처리방침을 확인해 주세요. (여기 있습니다!) : ",
     "legal.privacyAcknowledgement": "개인정보 처리방침을 확인했습니다.",
     "legal.ageConfirmation": "만 14세 이상임을 확인합니다.",
     "legal.signupRequired": "개인정보 처리방침을 확인하고 만 14세 이상임을 확인해 주세요.",
