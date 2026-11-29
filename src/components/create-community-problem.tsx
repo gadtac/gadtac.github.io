@@ -1,0 +1,562 @@
+import { FormEvent, useEffect, useState } from "react";
+import { addDoc, collection, doc, getDocs, query, updateDoc, where } from "firebase/firestore";
+import { useNavigate, useParams } from "react-router-dom";
+import styled from "styled-components";
+import ReactMarkdown from "react-markdown";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
+import "katex/dist/katex.min.css";
+import { auth, db } from "../firebase";
+import SideMenu from "./sidemenu";
+import { getUserDocument } from "../user-document";
+import { syncUserProgress } from "../game/user-progress";
+import { getNextProblemNumber } from "../problem-number";
+import { parseAttachments, type Attachment } from "../game/attachments";
+import { normalizeProblemTags } from "../game/problem-tags";
+import { ProblemTagsField } from "./problem-tags-field";
+import { usePageTitle } from "../page-title";
+import {
+  DEFAULT_LATEX_CONSTANTS,
+  LATEX_TOLERANCE,
+  formatConstantMap,
+  parseConstantMap,
+  parseSymbolList,
+  validateLatexSpec,
+} from "../game/latex-answer";
+
+const answerTypes = ["str", "dig3", "dig5", "dig7", "latex"] as const;
+const difficulties = ["0", "N", "Z", "Q", "R", "C", "H", "O", "S"] as const;
+type AnswerType = (typeof answerTypes)[number];
+
+const Page = styled.main`
+  width: min(1600px, calc(100% - 48px));
+  height: calc(100vh - 88px);
+  margin: 72px auto 16px;
+`;
+
+const Form = styled.form`
+  display: grid;
+  grid-template-columns: minmax(360px, 0.85fr) minmax(520px, 1.5fr);
+  gap: 12px;
+  height: 100%;
+  min-height: 0;
+`;
+
+const Panel = styled.section`
+  min-width: 0;
+  min-height: 0;
+  padding: 20px;
+  overflow: auto;
+  background: #121212;
+  border: 1px solid #2d3742;
+  border-radius: 8px;
+`;
+
+const SettingsPanel = styled(Panel)`
+  display: grid;
+  align-content: start;
+  gap: 18px;
+`;
+
+const EditorPanel = styled(Panel)`
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 10px;
+`;
+
+const PreviewPanel = styled(Panel)`
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 10px;
+  background: rgb(0, 57, 32);
+  color: #fff;
+`;
+
+const StatementColumn = styled.div`
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  min-height: 0;
+`;
+
+const Field = styled.label`
+  display: grid;
+  gap: 7px;
+  font-weight: 600;
+`;
+
+const Input = styled.input`
+  width: 100%;
+  padding: 10px;
+  border: 1px solid #45515e;
+  border-radius: 8px;
+  background: #0b0f14;
+  color: white;
+  font: inherit;
+`;
+
+const TextArea = styled.textarea`
+  width: 100%;
+  padding: 10px;
+  border: 1px solid #45515e;
+  border-radius: 8px;
+  background: #0b0f14;
+  color: white;
+  font: inherit;
+  height: 100%;
+  min-height: 0;
+  resize: none;
+  overflow: auto;
+  font-family: "Courier New", Courier, monospace;
+`;
+
+const Select = styled.select`
+  width: 100%;
+  padding: 10px;
+  border: 1px solid #45515e;
+  border-radius: 8px;
+  background: #0b0f14;
+  color: white;
+  font: inherit;
+  appearance: none;
+  cursor: pointer;
+
+  option {
+    background: #151b22;
+    color: white;
+  }
+`;
+
+const ButtonRow = styled.div`
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+`;
+
+const Button = styled.button`
+  border: 0;
+  border-radius: 8px;
+  padding: 10px 16px;
+  background: #d7dce1;
+  color: #20252b;
+  cursor: pointer;
+  font-weight: 700;
+
+  &:disabled {
+    cursor: wait;
+    opacity: 0.65;
+  }
+`;
+
+const SecondaryButton = styled(Button)`
+  background: #374151;
+  color: white;
+`;
+
+const Error = styled.p`
+  margin: 0;
+  color: #ff8a8a;
+`;
+
+const Note = styled.p`
+  margin: 0;
+  color: #9aa4af;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.45;
+`;
+
+const PanelTitle = styled.h1`
+  margin: 0;
+  font-size: 24px;
+`;
+
+const PanelHeading = styled.h2`
+  margin: 0;
+  font-size: 18px;
+`;
+
+const PreviewContent = styled.div`
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  font-size: 16px;
+  white-space: pre-wrap;
+
+  p { margin: 0 0 10px; }
+  code { background: #333; color: #ffd700; padding: 2px 4px; border-radius: 4px; }
+  pre { overflow-x: auto; padding: 10px; background: #333; }
+`;
+
+export default function CreateCommunityProblem() {
+  const navigate = useNavigate();
+  const { number: editNumberParam } = useParams<{ number?: string }>();
+  const editNumber = editNumberParam ? parseInt(editNumberParam, 10) : NaN;
+  const editing = Number.isInteger(editNumber);
+  const [name, setName] = useState("");
+  usePageTitle(name);
+  const [statement, setStatement] = useState("");
+  const [answer, setAnswer] = useState("");
+  const [answerType, setAnswerType] = useState<AnswerType>("str");
+  const [latexVariables, setLatexVariables] = useState("x, y");
+  const [latexConstants, setLatexConstants] = useState(formatConstantMap(DEFAULT_LATEX_CONSTANTS));
+  const [difficulty, setDifficulty] = useState("0");
+  const [tags, setTags] = useState<string[]>([]);
+  const [hints, setHints] = useState<string[]>([""]);
+  const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [nickname, setNickname] = useState<string | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [existingAttachments, setExistingAttachments] = useState<Attachment[]>([]);
+  const [problemDocId, setProblemDocId] = useState<string | null>(null);
+  const [allowedToEdit, setAllowedToEdit] = useState(!editing);
+
+  useEffect(() => {
+    const unsubscribe = auth.onAuthStateChanged(async (user) => {
+      if (!user) {
+        navigate("/login", { replace: true });
+        return;
+      }
+
+      try {
+        const snapshot = await getUserDocument(user.uid);
+        const nextNickname = snapshot?.data()?.nickname;
+        if (typeof nextNickname !== "string" || !nextNickname.trim()) {
+          setError("Set a nickname on your profile before creating a problem.");
+          setNickname(null);
+          return;
+        }
+        setNickname(nextNickname.trim());
+        const userData = snapshot?.data();
+        setIsAdmin(userData?.isAdmin === true || userData?.nickname === "goto");
+      } catch (loadError) {
+        console.error("Error loading profile:", loadError);
+        setError("Could not load your profile.");
+      }
+    });
+
+    return () => unsubscribe();
+  }, [navigate]);
+
+  useEffect(() => {
+    if (!editing || !nickname) return;
+
+    const loadProblem = async () => {
+      try {
+        const snapshot = await getDocs(
+          query(collection(db, "problems"), where("number", "==", editNumber))
+        );
+        if (snapshot.empty) {
+          setError(`Problem ${editNumber} was not found.`);
+          setAllowedToEdit(false);
+          return;
+        }
+        const problemDoc = snapshot.docs[0];
+        const data = problemDoc.data();
+        const creatorUID = typeof data.creatorUID === "string" ? data.creatorUID : "";
+        const user = auth.currentUser;
+        const canEdit =
+          nickname === "goto" ||
+          isAdmin ||
+          Boolean(user && creatorUID && creatorUID === user.uid);
+        if (!canEdit) {
+          setError("Only goto and the creator of this problem can edit it.");
+          setAllowedToEdit(false);
+          return;
+        }
+        setAllowedToEdit(true);
+        setProblemDocId(problemDoc.id);
+        setName(typeof data.name === "string" ? data.name : "");
+        setStatement(typeof data.statement === "string" ? data.statement : "");
+        setAnswer(typeof data.answer === "string" ? data.answer : "");
+        setAnswerType(
+          answerTypes.includes(data.answerType as AnswerType) ? (data.answerType as AnswerType) : "str"
+        );
+        setDifficulty(typeof data.difficulty === "string" ? data.difficulty : "0");
+        setTags(normalizeProblemTags(data.tags));
+        setHints(Array.isArray(data.hints) && data.hints.length > 0 ? data.hints.map(String) : [""]);
+        setExistingAttachments(parseAttachments(data.attachments));
+        setLatexVariables(
+          Array.isArray(data.latexVariables) ? data.latexVariables.join(", ") : "x, y"
+        );
+        setLatexConstants(
+          data.latexConstants && typeof data.latexConstants === "object"
+            ? formatConstantMap(data.latexConstants as Record<string, number>)
+            : formatConstantMap(DEFAULT_LATEX_CONSTANTS)
+        );
+      } catch (loadError) {
+        console.error("Error loading problem:", loadError);
+        setError("Could not load this problem.");
+        setAllowedToEdit(false);
+      }
+    };
+
+    loadProblem();
+  }, [editing, editNumber, nickname, isAdmin]);
+
+  const updateHint = (index: number, value: string) => {
+    setHints((current) => current.map((hint, i) => (i === index ? value : hint)));
+  };
+
+  const handleSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    setError("");
+
+    const user = auth.currentUser;
+    if (!user || !nickname) {
+      setError("Sign in with a nickname to create a problem.");
+      return;
+    }
+    if (editing && (!allowedToEdit || !problemDocId)) {
+      setError("You cannot edit this problem.");
+      return;
+    }
+
+    if (!name.trim() || !statement.trim() || !answer.trim()) {
+      setError("Problem name, statement, and answer are required.");
+      return;
+    }
+
+    const trimmedAnswer = answer.trim();
+    let latexVariablesList: string[] | undefined;
+    let latexConstantsMap: Record<string, number> | undefined;
+    if (answerType === "latex") {
+      try {
+        latexVariablesList = parseSymbolList(latexVariables);
+        latexConstantsMap = parseConstantMap(latexConstants);
+        validateLatexSpec({
+          expression: trimmedAnswer,
+          variables: latexVariablesList,
+          constants: latexConstantsMap,
+          tolerance: LATEX_TOLERANCE,
+        });
+      } catch (latexError) {
+        setError(latexError instanceof Error ? latexError.message : "Invalid LaTeX answer settings.");
+        return;
+      }
+    } else if (answerType !== "str") {
+      const digits = Number(answerType.replace("dig", ""));
+      if (!new RegExp(`^\\d{${digits}}$`).test(trimmedAnswer)) {
+        setError(`A ${answerType} answer must be exactly ${digits} digits.`);
+        return;
+      }
+    }
+
+    setSubmitting(true);
+    try {
+      const latexFields =
+        answerType === "latex"
+          ? {
+              latexVariables: latexVariablesList,
+              latexConstants: latexConstantsMap,
+              latexTolerance: LATEX_TOLERANCE,
+            }
+          : {};
+
+      if (editing && problemDocId) {
+        await updateDoc(doc(db, "problems", problemDocId), {
+          name: name.trim(),
+          statement: statement.trim(),
+          answer: trimmedAnswer,
+          answerType,
+          ...latexFields,
+          difficulty,
+          tags,
+          hints: hints.map((hint) => hint.trim()).filter(Boolean),
+          attachments: existingAttachments,
+        });
+        navigate(`/problems/${editNumber}`);
+        return;
+      }
+
+      const problemNumber = await getNextProblemNumber();
+      const existing = await getDocs(
+        query(collection(db, "problems"), where("number", "==", problemNumber))
+      );
+      if (!existing.empty) {
+        setError(`Problem number ${problemNumber} is already in use. Please try again.`);
+        return;
+      }
+
+      await addDoc(collection(db, "problems"), {
+        number: problemNumber,
+        name: name.trim(),
+        statement: statement.trim(),
+        answer: trimmedAnswer,
+        answerType,
+        ...latexFields,
+        difficulty,
+        tags,
+        hints: hints.map((hint) => hint.trim()).filter(Boolean),
+        solverNames: [""],
+        solvers: 0,
+        submissions: 0,
+        creator: nickname,
+        creatorUID: user.uid,
+        attachments: existingAttachments,
+      });
+      await syncUserProgress(user.uid, { force: true });
+      navigate(`/problems/${problemNumber}`);
+    } catch (submissionError) {
+      console.error("Error saving problem:", submissionError);
+      setError(
+        editing
+          ? "Problem update failed. Check that you are signed in and try again."
+          : "Problem creation failed. Check that you are signed in and try again."
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <>
+      <SideMenu />
+      <Page>
+        <Form onSubmit={handleSubmit}>
+          <SettingsPanel>
+            <PanelTitle>{editing ? `Edit problem ${editNumber}` : "Create problem"}</PanelTitle>
+            <Note>
+              {editing
+                ? "Changes apply immediately. The problem number, creator, and solver stats stay the same."
+                : nickname === "goto"
+                ? "This registers a public problem as GADTAC Official."
+                : "This registers a public problem in Playground. It is attributed to you, not GADTAC Official."}
+            </Note>
+            <Field>
+              Problem name
+              <Input value={name} onChange={(e) => setName(e.target.value)} required />
+            </Field>
+            <Field>
+              Answer
+              <Input
+                value={answer}
+                onChange={(e) => setAnswer(e.target.value)}
+                placeholder={answerType === "latex" ? "ln |x-y|" : ""}
+                required
+              />
+            </Field>
+            <Field>
+              Answer type
+              <Select
+                value={answerType}
+                onChange={(e) => setAnswerType(e.target.value as AnswerType)}
+              >
+                {answerTypes.map((type) => (
+                  <option key={type} value={type}>
+                    {type}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            {answerType === "latex" && (
+              <>
+                <Note>
+                  The judge substitutes random values for the variables and accepts an answer if it
+                  matches within 10^{-3}. If the official value is undefined at a point but the
+                  submission is defined, that point still counts as a pass. Variable symbols and
+                  constant symbols cannot collide.
+                </Note>
+                <Field>
+                  Variables
+                  <Input
+                    value={latexVariables}
+                    onChange={(e) => setLatexVariables(e.target.value)}
+                    placeholder="x, y"
+                    required
+                  />
+                </Field>
+                <Field>
+                  Constants
+                  <Input
+                    value={latexConstants}
+                    onChange={(e) => setLatexConstants(e.target.value)}
+                    placeholder="pi=3.1415926535, e=2.71828182845"
+                    required
+                  />
+                </Field>
+                <Note>Tolerance is fixed at 10^{-3}.</Note>
+              </>
+            )}
+            <Field>
+              Difficulty
+              <Select value={difficulty} onChange={(e) => setDifficulty(e.target.value)}>
+                {difficulties.map((value) => (
+                  <option key={value} value={value}>
+                    {value}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <ProblemTagsField tags={tags} onChange={setTags} />
+            <div>
+              <strong>Hints</strong>
+              {hints.map((hint, index) => (
+                <ButtonRow key={index} style={{ marginTop: 8 }}>
+                  <Input
+                    aria-label={`Hint ${index + 1}`}
+                    placeholder={`Hint ${index + 1}`}
+                    value={hint}
+                    onChange={(e) => updateHint(index, e.target.value)}
+                  />
+                  {hints.length > 1 && (
+                    <SecondaryButton
+                      type="button"
+                      onClick={() => setHints((items) => items.filter((_, i) => i !== index))}
+                    >
+                      Remove
+                    </SecondaryButton>
+                  )}
+                </ButtonRow>
+              ))}
+              <SecondaryButton
+                type="button"
+                style={{ marginTop: 8 }}
+                onClick={() => setHints((items) => [...items, ""])}
+              >
+                Add hint
+              </SecondaryButton>
+            </div>
+            {existingAttachments.length > 0 && (
+              <Note>
+                Existing attachments ({existingAttachments.map((file) => file.name).join(", ")})
+                will stay attached.
+              </Note>
+            )}
+            {error && <Error>{error}</Error>}
+            <Button type="submit" disabled={submitting || !nickname || (editing && !allowedToEdit)}>
+              {submitting
+                ? editing
+                  ? "Saving..."
+                  : "Creating..."
+                : editing
+                ? "Save changes"
+                : "Create problem"}
+            </Button>
+          </SettingsPanel>
+
+          <StatementColumn>
+            <EditorPanel>
+              <PanelHeading>Statement</PanelHeading>
+              <TextArea
+                value={statement}
+                onChange={(e) => setStatement(e.target.value)}
+                placeholder="Write the problem statement in Markdown or LaTeX..."
+                required
+              />
+            </EditorPanel>
+            <PreviewPanel>
+              <PanelHeading>Preview</PanelHeading>
+              <PreviewContent>
+                <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
+                  {statement || "Statement preview"}
+                </ReactMarkdown>
+              </PreviewContent>
+            </PreviewPanel>
+          </StatementColumn>
+        </Form>
+      </Page>
+    </>
+  );
+}

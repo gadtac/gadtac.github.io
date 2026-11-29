@@ -1,0 +1,1515 @@
+//Actual copy of firestore rules file.
+
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================
+    // COMMON HELPERS
+    // =========================================================
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && (
+          get(/databases/$(database)/documents/users/$(request.auth.uid))
+            .data.isAdmin == true
+          || get(/databases/$(database)/documents/users/$(request.auth.uid))
+            .data.nickname == "goto"
+        );
+    }
+
+    function isGoto() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid))
+          .data.nickname == "goto";
+    }
+
+    function isSelf(userId) {
+      return signedIn()
+        && request.auth.uid == userId;
+    }
+
+    match /contentPages/{pageId} {
+      allow read: if signedIn();
+      allow create: if isAdmin()
+        && request.resource.data.keys().hasOnly([
+          "kind",
+          "title",
+          "summary",
+          "body",
+          "status",
+          "authorId",
+          "createdAt",
+          "updatedAt"
+        ])
+        && request.resource.data.kind in ["announcement", "blog"]
+        && request.resource.data.status == "published"
+        && request.resource.data.authorId == request.auth.uid;
+      allow update, delete: if isAdmin();
+    }
+
+
+    // =========================================================
+    // USERS
+    // =========================================================
+
+    match /users/{userId} {
+
+      // -------------------------------------------------------
+      // USER READ
+      // -------------------------------------------------------
+
+      // 로그인한 사용자는 사용자 검색 가능
+      allow read: if signedIn();
+
+
+      // -------------------------------------------------------
+      // USER CREATE
+      // -------------------------------------------------------
+
+      allow create: if signedIn()
+        && (
+          userId == request.auth.uid
+          || request.resource.data.id == request.auth.uid
+          || isAdmin()
+        );
+
+
+      // -------------------------------------------------------
+      // ADMIN UPDATE
+      // -------------------------------------------------------
+
+      allow update: if isAdmin();
+
+
+      // -------------------------------------------------------
+      // 자기 자신의 일반 정보 수정
+      // -------------------------------------------------------
+
+      allow update: if signedIn()
+        && (
+          userId == request.auth.uid
+          || resource.data.id == request.auth.uid
+        )
+        && request.resource.data.diff(resource.data)
+          .affectedKeys()
+          .hasOnly([
+            "coins",
+            "hearts",
+            "returnHeart",
+            "rating",
+            "badges",
+            "contributionCount",
+            "createdProblemCount",
+            "solvedProblems",
+            "solveMap",
+            "streak",
+            "streakAnchor",
+            "frozenDates",
+            "inventory",
+            "glucoseEffect",
+            "unlockedHints",
+            "notifications",
+            "id",
+            "nickname",
+            "email",
+            "showEmail",
+            "schools",
+            "workplaces",
+            "photoURL",
+            "displayName",
+            "friends",
+            "blocked",
+            "sentFriendRequests",
+            "acceptedFriendRequests",
+            "editorSetting",
+            "lastVisit",
+            "language"
+          ]);
+
+
+      // =======================================================
+      // FRIEND REQUEST - SEND
+      //
+      // A -> B
+      //
+      // A:
+      //   sentFriendRequests += B
+      //
+      // B:
+      //   acceptedFriendRequests += A
+      //   notifications += ...
+      // =======================================================
+
+      allow update: if signedIn()
+        && request.resource.data.diff(resource.data)
+          .affectedKeys()
+          .hasOnly([
+            "acceptedFriendRequests",
+            "notifications"
+          ])
+        && request.resource.data.acceptedFriendRequests is list
+        && request.resource.data.notifications is list
+        && request.auth.uid in request.resource.data.acceptedFriendRequests;
+
+
+      // =======================================================
+      // FRIEND REQUEST - SEND SIDE
+      //
+      // A:
+      //   sentFriendRequests += B
+      // =======================================================
+
+      allow update: if signedIn()
+        && request.resource.data.diff(resource.data)
+          .affectedKeys()
+          .hasOnly([
+            "sentFriendRequests"
+          ])
+        && request.resource.data.sentFriendRequests is list
+        && request.auth.uid == resource.data.id;
+
+
+      // =======================================================
+      // FRIEND ACCEPT / REJECT
+      //
+      // 현재 사용자가 받은 요청 처리
+      // =======================================================
+
+      allow update: if signedIn()
+        && request.auth.uid == resource.data.id
+        && request.resource.data.diff(resource.data)
+          .affectedKeys()
+          .hasOnly([
+            "friends",
+            "acceptedFriendRequests"
+          ])
+        && request.resource.data.friends is list
+        && request.resource.data.acceptedFriendRequests is list;
+
+
+      // =======================================================
+      // 상대방의 친구 목록 / sentFriendRequests 수정
+      //
+      // Accept:
+      //
+      // B:
+      //   friends += A
+      //
+      // A:
+      //   friends += B
+      //   sentFriendRequests -= B
+      //
+      // Reject:
+      //
+      // B:
+      //   acceptedFriendRequests -= A
+      //
+      // A:
+      //   sentFriendRequests -= B
+      // =======================================================
+
+      allow update: if signedIn()
+        && request.resource.data.diff(resource.data)
+          .affectedKeys()
+          .hasOnly([
+            "friends",
+            "sentFriendRequests",
+            "notifications"
+          ])
+        && request.resource.data.friends is list
+        && request.resource.data.sentFriendRequests is list
+        && request.resource.data.notifications is list;
+
+
+      // =======================================================
+      // FRIEND REMOVE / BLOCK
+      // =======================================================
+
+      allow update: if signedIn()
+        && request.resource.data.diff(resource.data)
+          .affectedKeys()
+          .hasOnly([
+            "friends",
+            "blocked"
+          ])
+        && request.resource.data.friends is list
+        && request.resource.data.blocked is list;
+
+
+      // -------------------------------------------------------
+      // USER DELETE
+      // -------------------------------------------------------
+
+      allow delete: if signedIn()
+        && (
+          userId == request.auth.uid
+          || resource.data.id == request.auth.uid
+          || isAdmin()
+        );
+    }
+
+
+    // =========================================================
+    // USER STREAKS
+    // =========================================================
+
+    match /users/{userId}/streaks/{streakId} {
+
+      allow read: if signedIn()
+        && (
+          request.auth.uid == userId
+          || isAdmin()
+        );
+
+      allow create: if signedIn()
+        && (
+          request.auth.uid == userId
+          || isAdmin()
+        );
+
+      allow update: if signedIn()
+        && (
+          request.auth.uid == userId
+          || isAdmin()
+        );
+
+      allow delete: if signedIn()
+        && (
+          request.auth.uid == userId
+          || isAdmin()
+        );
+    }
+
+
+    // =========================================================
+    // USER NOTIFICATIONS
+    // =========================================================
+
+    match /users/{userId}/notifications/{notificationId} {
+
+      allow read: if signedIn()
+        && (
+          request.auth.uid == userId
+          || isAdmin()
+        );
+
+      allow create: if signedIn()
+        && (
+          request.auth.uid == userId
+          || isAdmin()
+        );
+
+      allow update: if signedIn()
+        && (
+          request.auth.uid == userId
+          || isAdmin()
+        );
+
+      allow delete: if signedIn()
+        && (
+          request.auth.uid == userId
+          || isAdmin()
+        );
+    }
+
+
+    // =========================================================
+    // NOTEBOOKS
+    // =========================================================
+
+    match /notebooks/{notebookId} {
+
+      function isAuthor() {
+        return signedIn()
+          && request.auth.uid in resource.data.authors;
+      }
+
+      allow read: if true;
+
+      allow create: if signedIn()
+        && request.resource.data.authors is list
+        && request.resource.data.authors.size() > 0
+        && request.resource.data.authors[0] == request.auth.uid
+        && request.resource.data.title is string
+        && request.resource.data.context is string;
+
+      allow update: if signedIn()
+        && (isAuthor() || isAdmin())
+        && request.resource.data.authors == resource.data.authors
+        && request.resource.data.title is string
+        && request.resource.data.context is string;
+
+      allow delete: if signedIn()
+        && (isAuthor() || isAdmin());
+    }
+
+
+    // =========================================================
+    // MESSAGES
+    // =========================================================
+
+    match /messages/{messageId} {
+
+      allow read: if signedIn();
+
+      allow create: if signedIn()
+        && request.resource.data.author == request.auth.uid;
+
+      allow update: if signedIn()
+        && (
+          isAdmin()
+          || request.auth.uid == resource.data.author
+        );
+
+      allow delete: if signedIn()
+        && (
+          isAdmin()
+          || request.auth.uid == resource.data.author
+        );
+    }
+
+
+    // =========================================================
+    // ROOT CHATS
+    //
+    // Bonfire 코드에서 addDoc(collection(db, "chats"), ...)
+    // 로 생성하므로 이 규칙이 실제로 사용됨.
+    // =========================================================
+
+    match /chats/{chatId} {
+
+      allow read: if signedIn()
+        && (
+          isAdmin()
+          || (
+            resource.data.members is list
+            && request.auth.uid in resource.data.members
+          )
+        );
+
+      allow create: if signedIn()
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.members is list
+        && request.auth.uid in request.resource.data.members;
+
+      allow update: if signedIn()
+        && (
+          isAdmin()
+          || (
+            resource.data.members is list
+            && request.auth.uid in resource.data.members
+          )
+        );
+
+      allow delete: if signedIn()
+        && (
+          isAdmin()
+          || (
+            resource.data.members is list
+            && request.auth.uid in resource.data.members
+          )
+        );
+    }
+
+
+    // =========================================================
+    // PROBLEMS
+    // =========================================================
+
+    match /problems/{problemId} {
+
+      allow read: if true;
+
+      allow create: if isAdmin();
+
+      allow create: if signedIn()
+        && request.resource.data.creatorUID == request.auth.uid
+        && request.resource.data.creator is string
+        && request.resource.data.creator.size() > 0
+        && request.resource.data.number is int
+        && request.resource.data.name is string
+        && request.resource.data.statement is string
+        && request.resource.data.answer is string
+        && request.resource.data.answerType is string
+        && request.resource.data.difficulty is string
+        && request.resource.data.hints is list
+        && request.resource.data.solverNames is list
+        && request.resource.data.solvers == 0
+        && request.resource.data.submissions == 0;
+
+      allow update: if isAdmin();
+
+      allow update: if signedIn()
+        && (isGoto() || resource.data.creatorUID == request.auth.uid)
+        && request.resource.data.number == resource.data.number
+        && request.resource.data.creatorUID == resource.data.creatorUID;
+
+      allow update: if signedIn()
+        && request.resource.data.diff(resource.data)
+          .affectedKeys()
+          .hasOnly(["submissions"])
+        && request.resource.data.submissions is int
+        && (
+          (!resource.data.keys().hasAll(["submissions"])
+            && request.resource.data.submissions == 1)
+          ||
+          (
+            resource.data.submissions is int
+            && request.resource.data.submissions == resource.data.submissions + 1
+          )
+        );
+
+      allow update: if signedIn()
+        && request.resource.data.diff(resource.data)
+          .affectedKeys()
+          .hasOnly(["submissions", "solvers", "solverNames"])
+        && request.resource.data.diff(resource.data)
+          .affectedKeys()
+          .hasAll(["submissions", "solvers", "solverNames"])
+        && request.resource.data.submissions is int
+        && (
+          (!resource.data.keys().hasAll(["submissions"])
+            && request.resource.data.submissions == 1)
+          ||
+          (
+            resource.data.submissions is int
+            && request.resource.data.submissions == resource.data.submissions + 1
+          )
+        )
+        && request.resource.data.solvers is int
+        && (
+          (!resource.data.keys().hasAll(["solvers"])
+            && request.resource.data.solvers == 1)
+          ||
+          (
+            resource.data.solvers is int
+            && request.resource.data.solvers == resource.data.solvers + 1
+          )
+        )
+        && request.resource.data.solverNames is list
+        && request.auth.uid in request.resource.data.solverNames
+        && (
+          (!resource.data.keys().hasAll(["solverNames"])
+            && request.resource.data.solverNames.size() == 1)
+          ||
+          (
+            resource.data.solverNames is list
+            && !(request.auth.uid in resource.data.solverNames)
+            && request.resource.data.solverNames.hasAll(resource.data.solverNames)
+            && request.resource.data.solverNames.size()
+              == resource.data.solverNames.size() + 1
+          )
+        );
+
+      allow delete: if isAdmin();
+
+      function problemNumber() {
+        return get(/databases/$(database)/documents/problems/$(problemId)).data.number;
+      }
+
+      function hasSolvedThisProblem() {
+        return signedIn()
+          && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.solvedProblems is list
+          && problemNumber() in get(/databases/$(database)/documents/users/$(request.auth.uid)).data.solvedProblems;
+      }
+
+      allow update: if signedIn()
+        && hasSolvedThisProblem()
+        && request.resource.data.diff(resource.data)
+          .affectedKeys()
+          .hasOnly(["communityDifficulty", "difficultyVoteCount"])
+        && request.resource.data.communityDifficulty in ["N", "Z", "Q", "R", "C", "H", "O", "S"]
+        && request.resource.data.difficultyVoteCount is int
+        && request.resource.data.difficultyVoteCount >= 1;
+
+      match /difficultyVotes/{voterId} {
+        allow read: if true;
+        allow create, update: if signedIn()
+          && hasSolvedThisProblem()
+          && voterId == request.auth.uid
+          && request.resource.data.vote in ["N", "Z", "Q", "R", "C", "H", "O", "S"]
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.nickname is string
+          && request.resource.data.nickname.size() > 0
+          && request.resource.data.nickname.size() <= 40
+          && request.resource.data.comment is string
+          && request.resource.data.comment.size() <= 2000;
+        allow delete: if signedIn() && voterId == request.auth.uid;
+      }
+    }
+
+    match /{path=**}/difficultyVotes/{voterId} {
+      allow read: if signedIn();
+    }
+
+
+    // =========================================================
+    // PROBLEM REPORTS
+    // =========================================================
+
+    match /problemReports/{reportId} {
+
+      allow read: if isAdmin();
+
+      allow create: if signedIn()
+        && request.resource.data.reporterUID == request.auth.uid
+        && request.resource.data.problemNumber is int
+        && request.resource.data.reason is string
+        && request.resource.data.reason.size() > 0
+        && request.resource.data.reason.size() <= 2000;
+    }
+
+
+    // =========================================================
+    // LOCAL PROBLEMS
+    // =========================================================
+// =========================================================
+// LOCAL PROBLEMS
+// =========================================================
+// =========================================================
+    // LOCAL PROBLEMS
+    // =========================================================
+    match /localProblems/{problemId} {
+
+      // 누구나 열람 가능
+      allow read: if true;
+
+      // 프로젝트 생성
+      allow create: if signedIn()
+        && request.resource.data.ownerId == request.auth.uid;
+
+      // 소유자 또는 관리자 수정
+      allow update: if signedIn()
+        && (
+          isAdmin()
+          || request.auth.uid == resource.data.ownerId
+        );
+
+      // 풀이 통계 갱신 (일반 사용자)
+      // solvers, numSolvers, numSubmissions 필드만 변경 가능
+      allow update: if signedIn()
+        && request.resource.data.diff(resource.data)
+          .affectedKeys()
+          .hasOnly([
+            "solvers",
+            "numSolvers",
+            "numSubmissions"
+          ])
+
+        // solvers 변경 시: 기존 리스트를 유지하면서 자기 자신(UID)이 추가되는 경우만 허용
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(["solvers"])
+          || (
+            request.resource.data.solvers is list
+            && request.auth.uid in request.resource.data.solvers
+            && (
+              !resource.data.keys().hasAll(["solvers"])
+              || (
+                resource.data.solvers is list
+                && request.resource.data.solvers.hasAll(resource.data.solvers)
+              )
+            )
+          )
+        );
+
+      // 삭제
+      allow delete: if signedIn()
+        && (
+          isAdmin()
+          || request.auth.uid == resource.data.ownerId
+        );
+    }
+
+    match /problemSets/{problemSetId} {
+      function previousUpvotes() {
+        return resource.data.keys().hasAll(["upvotes"])
+          && resource.data.upvotes is int
+          ? resource.data.upvotes
+          : 0;
+      }
+
+      function previousDownvotes() {
+        return resource.data.keys().hasAll(["downvotes"])
+          && resource.data.downvotes is int
+          ? resource.data.downvotes
+          : 0;
+      }
+
+      function votePath(userId) {
+        return /databases/$(database)/documents/problemSets/$(problemSetId)/votes/$(userId);
+      }
+
+      function currentVote() {
+        return exists(votePath(request.auth.uid))
+          ? get(votePath(request.auth.uid)).data.value
+          : 0;
+      }
+
+      function voteAfter() {
+        return existsAfter(votePath(request.auth.uid))
+          ? getAfter(votePath(request.auth.uid)).data.value
+          : 0;
+      }
+
+      function validVoteUpdate() {
+        let oldVote = currentVote();
+        let newVote = voteAfter();
+        return oldVote in [-1, 0, 1]
+          && newVote in [-1, 0, 1]
+          && newVote != oldVote
+          && request.resource.data.upvotes is int
+          && request.resource.data.upvotes >= 0
+          && request.resource.data.upvotes
+            == previousUpvotes() + (newVote == 1 ? 1 : 0) - (oldVote == 1 ? 1 : 0)
+          && request.resource.data.downvotes is int
+          && request.resource.data.downvotes >= 0
+          && request.resource.data.downvotes
+            == previousDownvotes() + (newVote == -1 ? 1 : 0) - (oldVote == -1 ? 1 : 0);
+      }
+
+      allow read: if true;
+
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly([
+          "ownerUID",
+          "ownerName",
+          "name",
+          "problems",
+          "createdAt",
+          "upvotes",
+          "downvotes",
+          "isPublic"
+        ])
+        && request.resource.data.ownerUID == request.auth.uid
+        && request.resource.data.ownerName is string
+        && request.resource.data.ownerName.size() > 0
+        && request.resource.data.ownerName.size() <= 100
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 100
+        && request.resource.data.problems is list
+        && request.resource.data.problems.size() > 0
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.upvotes == 0
+        && request.resource.data.downvotes == 0
+        && (
+          !request.resource.data.keys().hasAny(["isPublic"])
+          || request.resource.data.isPublic is bool
+        );
+
+      allow update: if signedIn()
+        && resource.data.ownerUID == request.auth.uid
+        && request.resource.data.ownerUID == resource.data.ownerUID
+        && request.resource.data.diff(resource.data)
+          .affectedKeys()
+          .hasOnly(["name", "problems", "ownerName", "isPublic"])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 100
+        && request.resource.data.problems is list
+        && request.resource.data.problems.size() > 0
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(["isPublic"])
+          || request.resource.data.isPublic is bool
+        );
+
+      allow update: if signedIn()
+        && resource.data.ownerUID != request.auth.uid
+        && request.resource.data.diff(resource.data)
+          .affectedKeys()
+          .hasOnly(["upvotes", "downvotes"])
+        && validVoteUpdate();
+
+      allow delete: if signedIn()
+        && resource.data.ownerUID == request.auth.uid;
+
+      match /votes/{voterUID} {
+        function validVoteMutation() {
+          let oldVote = currentVote();
+          let newVote = voteAfter();
+          let parentBefore = get(
+            /databases/$(database)/documents/problemSets/$(problemSetId)
+          ).data;
+          let parentAfter = getAfter(
+            /databases/$(database)/documents/problemSets/$(problemSetId)
+          ).data;
+          let oldUpvotes = parentBefore.keys().hasAll(["upvotes"])
+            && parentBefore.upvotes is int
+            ? parentBefore.upvotes
+            : 0;
+          let oldDownvotes = parentBefore.keys().hasAll(["downvotes"])
+            && parentBefore.downvotes is int
+            ? parentBefore.downvotes
+            : 0;
+          return parentBefore.ownerUID != request.auth.uid
+            && oldVote in [-1, 0, 1]
+            && newVote in [-1, 0, 1]
+            && newVote != oldVote
+            && parentAfter.upvotes is int
+            && parentAfter.upvotes >= 0
+            && parentAfter.upvotes
+              == oldUpvotes + (newVote == 1 ? 1 : 0) - (oldVote == 1 ? 1 : 0)
+            && parentAfter.downvotes is int
+            && parentAfter.downvotes >= 0
+            && parentAfter.downvotes
+              == oldDownvotes + (newVote == -1 ? 1 : 0) - (oldVote == -1 ? 1 : 0);
+        }
+
+        allow read: if signedIn() && voterUID == request.auth.uid;
+
+        allow create, update: if signedIn()
+          && voterUID == request.auth.uid
+          && request.resource.data.keys().hasOnly(["value"])
+          && request.resource.data.value in [-1, 1]
+          && validVoteMutation();
+
+        allow delete: if signedIn()
+          && voterUID == request.auth.uid
+          && validVoteMutation();
+      }
+    }
+
+    // =========================================================
+    // PAPERS
+    // =========================================================
+
+    match /papers/{paperId} {
+
+      allow read: if true;
+
+      allow create: if signedIn()
+        && request.resource.data.authorId == request.auth.uid;
+
+      allow update: if signedIn()
+        && (
+          isAdmin()
+
+          || request.auth.uid == resource.data.authorId
+
+          || (
+            request.resource.data.diff(resource.data)
+              .affectedKeys()
+              .hasOnly([
+                "views",
+                "viewers"
+              ])
+            && request.resource.data.views is int
+            && request.resource.data.viewers is list
+          )
+
+          || (
+            request.resource.data.diff(resource.data)
+              .affectedKeys()
+              .hasOnly([
+                "hearts",
+                "heartedUsers"
+              ])
+            && request.resource.data.hearts is int
+            && request.resource.data.heartedUsers is list
+          )
+        );
+
+      allow delete: if signedIn()
+        && (
+          isAdmin()
+          || request.auth.uid == resource.data.authorId
+        );
+    }
+
+
+    // =========================================================
+    // CHALLENGES
+    // =========================================================
+
+    match /challenges/{challengeId} {
+
+      allow read: if true;
+
+      allow create: if signedIn()
+        && request.resource.data.ownerId == request.auth.uid;
+
+      allow update: if signedIn()
+        && (
+          isAdmin()
+          || request.auth.uid == resource.data.ownerId
+        );
+
+      allow update: if signedIn()
+        && request.resource.data.diff(resource.data)
+          .affectedKeys()
+          .hasOnly([
+            "participants",
+            "submissions"
+          ]);
+
+      allow delete: if signedIn()
+        && (
+          isAdmin()
+          || request.auth.uid == resource.data.ownerId
+        );
+    }
+
+    match /challenges/{challengeId}/deltas/{deltaId} {
+
+      allow read: if true;
+
+      allow create: if signedIn()
+        && request.resource.data.authorId == request.auth.uid
+        && request.resource.data.title is string
+        && request.resource.data.context is string
+        && request.resource.data.timestamp is string
+        && request.resource.data.upvoters is list
+        && request.resource.data.downvoters is list;
+
+      allow update: if signedIn()
+        && (
+          isAdmin()
+          || request.resource.data.diff(resource.data)
+            .affectedKeys()
+            .hasOnly([
+              "upvoters",
+              "downvoters"
+            ])
+          || (
+            request.auth.uid == resource.data.authorId
+            && request.resource.data.diff(resource.data)
+              .affectedKeys()
+              .hasOnly([
+                "title",
+                "context"
+              ])
+          )
+        );
+
+      allow delete: if signedIn()
+        && (
+          isAdmin()
+          || request.auth.uid == resource.data.authorId
+        );
+
+      match /comments/{commentId} {
+        allow read: if true;
+
+        allow create: if signedIn()
+          && request.resource.data.authorId == request.auth.uid
+          && request.resource.data.content is string
+          && request.resource.data.timestamp is string;
+
+        allow update, delete: if signedIn()
+          && (
+            isAdmin()
+            || request.auth.uid == resource.data.authorId
+          );
+      }
+    }
+
+
+    // =========================================================
+    // DELTAS
+    // =========================================================
+
+    match /deltas/{deltaId} {
+
+      allow read: if true;
+
+      allow create: if signedIn()
+        && request.resource.data.authorId == request.auth.uid
+        && request.resource.data.title is string
+        && request.resource.data.context is string
+        && request.resource.data.timestamp is string
+        && request.resource.data.upvoters is list
+        && request.resource.data.downvoters is list;
+
+      allow update: if signedIn()
+        && (
+          isAdmin()
+
+          || (
+            request.resource.data.diff(resource.data)
+              .affectedKeys()
+              .hasOnly([
+                "upvoters",
+                "downvoters"
+              ])
+          )
+
+          || (
+            request.auth.uid == resource.data.authorId
+            && request.resource.data.diff(resource.data)
+              .affectedKeys()
+              .hasOnly([
+                "title",
+                "context"
+              ])
+          )
+        );
+
+      allow delete: if signedIn()
+        && (
+          isAdmin()
+          || request.auth.uid == resource.data.authorId
+        );
+
+
+      // =======================================================
+      // DELTA COMMENTS
+      // =======================================================
+
+      match /comments/{commentId} {
+
+        allow read: if true;
+
+        allow create: if signedIn()
+          && request.resource.data.authorId == request.auth.uid
+          && request.resource.data.content is string
+          && request.resource.data.timestamp is string;
+
+        allow update: if signedIn()
+          && (
+            isAdmin()
+            || request.auth.uid == resource.data.authorId
+          );
+
+        allow delete: if signedIn()
+          && (
+            isAdmin()
+            || request.auth.uid == resource.data.authorId
+          );
+      }
+    }
+
+
+    // =========================================================
+    // CONTESTS
+    // =========================================================
+
+    match /contests/{contestId} {
+
+      allow read: if true;
+
+      allow create: if isAdmin();
+
+      allow update: if isAdmin();
+
+      allow delete: if isAdmin();
+    }
+
+
+    // =========================================================
+    // EPSILONS
+    // =========================================================
+
+    match /epsilons/{epsilonId} {
+
+      allow read: if true;
+
+      allow create: if signedIn()
+        && request.resource.data.authorUID == request.auth.uid;
+
+      allow update: if signedIn()
+        && (
+          isAdmin()
+          || request.auth.uid == resource.data.authorUID
+        );
+
+      allow delete: if signedIn()
+        && (
+          isAdmin()
+          || request.auth.uid == resource.data.authorUID
+        );
+
+
+      match /comments/{commentId} {
+
+        allow read: if true;
+
+        allow create: if signedIn()
+          && request.resource.data.authorUID == request.auth.uid;
+
+        allow update: if signedIn()
+          && (
+            isAdmin()
+            || request.auth.uid == resource.data.authorUID
+          );
+
+        allow delete: if signedIn()
+          && (
+            isAdmin()
+            || request.auth.uid == resource.data.authorUID
+          );
+      }
+
+
+      match /likes/{likeId} {
+
+        allow read: if true;
+
+        allow create: if signedIn()
+          && request.resource.data.userId == request.auth.uid;
+
+        allow delete: if signedIn()
+          && request.auth.uid == resource.data.userId;
+      }
+    }
+
+
+    // =========================================================
+    // GAMMAS
+    // =========================================================
+
+    match /gammas/{gammaId} {
+
+      function gammaDoc() {
+        return get(/databases/$(database)/documents/gammas/$(gammaId)).data;
+      }
+
+      function personPath(userId) {
+        return /databases/$(database)/documents/gammas/$(gammaId)/people/$(userId);
+      }
+
+      function isGammaOwner() {
+        return signedIn() && gammaDoc().ownerUID == request.auth.uid;
+      }
+
+      function isGammaStaff() {
+        return isGammaOwner()
+          || (
+            signedIn()
+            && exists(personPath(request.auth.uid))
+            && get(personPath(request.auth.uid)).data.role in ["owner", "manager"]
+            && get(personPath(request.auth.uid)).data.banned != true
+          );
+      }
+
+      function isGammaBanned() {
+        return signedIn()
+          && exists(personPath(request.auth.uid))
+          && get(personPath(request.auth.uid)).data.banned == true;
+      }
+
+      allow read: if true;
+
+      allow create: if signedIn()
+        && request.resource.data.ownerUID == request.auth.uid
+        && request.resource.data.name is string
+        && request.resource.data.categoryType is string
+        && request.resource.data.category is string;
+
+      allow update: if signedIn()
+        && (
+          isAdmin()
+          || resource.data.ownerUID == request.auth.uid
+          || request.resource.data.diff(resource.data)
+              .affectedKeys()
+              .hasOnly(["forumCount", "chatCount"])
+        );
+
+      allow delete: if signedIn()
+        && (
+          isAdmin()
+          || resource.data.ownerUID == request.auth.uid
+        );
+
+      match /people/{personId} {
+        allow read: if true;
+
+        allow create: if signedIn()
+          && request.auth.uid == personId
+          && request.resource.data.banned == false
+          && (
+            request.resource.data.role == "member"
+            || (
+              request.resource.data.role == "owner"
+              && gammaDoc().ownerUID == request.auth.uid
+            )
+          );
+
+        allow delete: if signedIn()
+          && resource.data.role != "owner"
+          && personId != gammaDoc().ownerUID
+          && (isAdmin() || isGammaStaff());
+
+        allow update: if signedIn()
+          && personId == request.auth.uid
+          && request.resource.data.diff(resource.data)
+            .affectedKeys()
+            .hasOnly(["nickname"])
+          && request.resource.data.nickname is string
+          && request.resource.data.nickname.size() > 0
+          && request.resource.data.nickname.size() <= 40;
+
+        allow update: if signedIn()
+          && resource.data.role != "owner"
+          && personId != gammaDoc().ownerUID
+          && (
+            (
+              isGammaOwner()
+              && request.resource.data.diff(resource.data)
+                .affectedKeys()
+                .hasOnly(["role"])
+              && request.resource.data.role in ["member", "manager"]
+            )
+            || (
+              isGammaStaff()
+              && request.resource.data.diff(resource.data)
+                .affectedKeys()
+                .hasOnly(["banned", "role"])
+              && request.resource.data.role in ["member", "manager"]
+            )
+          );
+      }
+
+      match /forums/{forumId} {
+        allow read: if true;
+        allow create: if signedIn()
+          && isGammaStaff()
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.name is string;
+        allow update: if signedIn()
+          && (
+            isAdmin()
+            || isGammaStaff()
+            || resource.data.createdBy == request.auth.uid
+            || (
+              !isGammaBanned()
+              && request.resource.data.diff(resource.data)
+                .affectedKeys()
+                .hasOnly(["postCount"])
+              && request.resource.data.postCount is int
+              && request.resource.data.postCount ==
+                (resource.data.keys().hasAny(["postCount"]) ? resource.data.postCount : 0) + 1
+            )
+          );
+        allow delete: if signedIn()
+          && (
+            isAdmin()
+            || isGammaStaff()
+            || resource.data.createdBy == request.auth.uid
+          );
+
+        match /posts/{postId} {
+          allow read: if true;
+          allow create: if signedIn()
+            && !isGammaBanned()
+            && request.resource.data.authorUID == request.auth.uid;
+          allow update: if signedIn()
+            && (
+              isAdmin()
+              || isGammaStaff()
+              || request.auth.uid == resource.data.authorUID
+              || (
+                !isGammaBanned()
+                && request.resource.data.diff(resource.data)
+                  .affectedKeys()
+                  .hasOnly(["views", "commentCount", "upvoteCount", "downvoteCount"])
+              )
+            );
+          allow delete: if signedIn()
+            && (
+              isAdmin()
+              || isGammaStaff()
+              || request.auth.uid == resource.data.authorUID
+            );
+
+          match /comments/{commentId} {
+            allow read: if true;
+            allow create: if signedIn()
+              && !isGammaBanned()
+              && request.resource.data.authorUID == request.auth.uid;
+            allow update, delete: if signedIn()
+              && (
+                isAdmin()
+                || isGammaStaff()
+                || request.auth.uid == resource.data.authorUID
+              );
+          }
+
+          match /votes/{voteId} {
+            allow read: if true;
+            allow create, update: if signedIn()
+              && !isGammaBanned()
+              && voteId == request.auth.uid
+              && request.resource.data.dir in ["up", "down"];
+            allow delete: if signedIn() && voteId == request.auth.uid;
+          }
+        }
+      }
+
+      match /chats/{chatId} {
+        allow read: if true;
+        allow create: if signedIn()
+          && isGammaStaff()
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.name is string;
+        allow update, delete: if signedIn()
+          && (
+            isAdmin()
+            || isGammaStaff()
+            || resource.data.createdBy == request.auth.uid
+          );
+
+        match /posts/{postId} {
+          allow read: if true;
+          allow create: if signedIn()
+            && !isGammaBanned()
+            && request.resource.data.authorUID == request.auth.uid;
+          allow update, delete: if signedIn()
+            && (
+              isAdmin()
+              || isGammaStaff()
+              || request.auth.uid == resource.data.authorUID
+            );
+
+          match /comments/{commentId} {
+            allow read: if true;
+            allow create: if signedIn()
+              && !isGammaBanned()
+              && request.resource.data.authorUID == request.auth.uid;
+            allow update, delete: if signedIn()
+              && (
+                isAdmin()
+                || isGammaStaff()
+                || request.auth.uid == resource.data.authorUID
+              );
+          }
+
+          match /likes/{likeId} {
+            allow read: if true;
+            allow create: if signedIn()
+              && !isGammaBanned()
+              && likeId == request.auth.uid
+              && request.resource.data.userId == request.auth.uid;
+            allow delete: if signedIn()
+              && request.auth.uid == resource.data.userId;
+          }
+        }
+      }
+    }
+
+// =========================================================
+// MONOIDS
+// =========================================================
+
+match /monoids/{monoidId} {
+
+  function monoidExists() {
+    return exists(
+      /databases/$(database)/documents/monoids/$(monoidId)
+    );
+  }
+
+  function monoid() {
+    return get(
+      /databases/$(database)/documents/monoids/$(monoidId)
+    ).data;
+  }
+
+  function isMonoidMember() {
+    return signedIn()
+      && resource.data.members is list
+      && request.auth.uid in resource.data.members;
+  }
+
+
+  // ---------------------------------------------------------
+  // READ
+  // ---------------------------------------------------------
+
+  allow read: if signedIn();
+
+
+  // ---------------------------------------------------------
+  // CREATE
+  // ---------------------------------------------------------
+
+  allow create: if signedIn()
+    && request.resource.data.createdBy == request.auth.uid
+    && request.resource.data.name is string
+    && request.resource.data.members is list
+    && request.auth.uid in request.resource.data.members
+    && request.resource.data.dm is bool;
+
+
+  // ---------------------------------------------------------
+  // UPDATE
+  // ---------------------------------------------------------
+  //
+  // 소유자는 monoid 본체 수정 가능
+  // 관리자도 가능
+  //
+  // name 변경
+  // members 변경
+  // dm 변경
+  // systemApproved 변경 등
+  //
+  // ---------------------------------------------------------
+
+ allow update: if signedIn()
+  && (
+    isAdmin()
+    || resource.data.createdBy == request.auth.uid
+    || (
+      resource.data.members is list
+      && request.auth.uid in resource.data.members
+      && request.resource.data.diff(resource.data)
+          .affectedKeys()
+          .hasOnly([
+            "name"
+          ])
+    )
+  );
+
+  // ---------------------------------------------------------
+  // DELETE
+  // ---------------------------------------------------------
+
+  allow delete: if signedIn()
+    && (
+      isAdmin()
+      || resource.data.createdBy == request.auth.uid
+    );
+
+
+  // =========================================================
+  // MONOID MEMBERS
+  // =========================================================
+
+  match /members/{memberId} {
+
+    allow read: if signedIn()
+      && (
+        isAdmin()
+
+        || request.auth.uid == memberId
+
+        || request.auth.uid == get(
+          /databases/$(database)/documents/monoids/$(monoidId)
+        ).data.createdBy
+
+        || (
+          get(
+            /databases/$(database)/documents/monoids/$(monoidId)
+          ).data.members is list
+
+          && request.auth.uid in get(
+            /databases/$(database)/documents/monoids/$(monoidId)
+          ).data.members
+        )
+      );
+
+
+    // 방장이 멤버 추가
+    allow create: if signedIn()
+      && (
+        isAdmin()
+
+        || request.auth.uid == get(
+          /databases/$(database)/documents/monoids/$(monoidId)
+        ).data.createdBy
+        || request.auth.uid == getAfter(
+          /databases/$(database)/documents/monoids/$(monoidId)
+        ).data.createdBy
+      );
+
+
+    // 방장 또는 본인이 자신의 member 문서 수정
+    
+allow update: if signedIn()
+  && (
+    isAdmin()
+    || resource.data.createdBy == request.auth.uid
+    || (
+      resource.data.members is list
+      && request.auth.uid in resource.data.members
+    )
+  );
+
+    // 방장 또는 본인이 탈퇴/삭제
+    allow delete: if signedIn()
+      && (
+        isAdmin()
+
+        || request.auth.uid == memberId
+
+        || request.auth.uid == get(
+          /databases/$(database)/documents/monoids/$(monoidId)
+        ).data.createdBy
+      );
+  }
+
+
+  // =========================================================
+  // MONOID MESSAGES
+  // =========================================================
+
+  match /messages/{messageId} {
+
+    function canAccessMonoid() {
+      return signedIn()
+        && (
+          isAdmin()
+
+          || get(
+            /databases/$(database)/documents/monoids/$(monoidId)
+          ).data.createdBy == request.auth.uid
+
+          || (
+            get(
+              /databases/$(database)/documents/monoids/$(monoidId)
+            ).data.members is list
+
+            && request.auth.uid in get(
+              /databases/$(database)/documents/monoids/$(monoidId)
+            ).data.members
+          )
+        );
+    }
+
+
+    // 채팅 읽기
+    allow read: if canAccessMonoid();
+
+
+    // 채팅 보내기
+    allow create: if canAccessMonoid()
+      && request.resource.data.authorId == request.auth.uid
+      && request.resource.data.content is string;
+
+
+    // 메시지 수정
+    // 본인이 쓴 메시지만
+    allow update: if canAccessMonoid()
+      && (
+        isAdmin()
+        || request.auth.uid == resource.data.authorId
+      );
+
+
+    // 메시지 삭제
+    allow delete: if canAccessMonoid()
+      && (
+        isAdmin()
+        || request.auth.uid == resource.data.authorId
+      );
+  }
+}
+
+    match /accountDeletionRequests/{userId} {
+      allow read: if signedIn() && request.auth.uid == userId;
+      allow create: if signedIn()
+        && request.auth.uid == userId
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.status == "pending";
+      allow update, delete: if false;
+    }
+  }
+}

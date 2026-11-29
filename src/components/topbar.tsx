@@ -1,0 +1,942 @@
+﻿import { useEffect, useRef, useState, ReactNode } from "react";
+import { useNavigate, Link } from "react-router-dom";
+import styled from "styled-components";
+import gadtacLogo from './gadtac.png';
+import { doc, setDoc, updateDoc, collection, query, where, getDocs, deleteDoc, onSnapshot } from "firebase/firestore";
+import { db, auth } from "../firebase";
+import { signOut } from "firebase/auth";
+import { useLanguage } from "../language";
+import CoinShop from "./coin-shop";
+import { syncStreak } from "../game/inventory";
+import { syncUserProgress } from "../game/user-progress";
+
+const TopBarContainer = styled.div`
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 20px;
+  font-size: 18px;
+  font-weight: bold;
+  background-color: #2c3e50;
+  color: white;
+  z-index: 10000;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
+  height: 60px;
+  isolation: isolate;
+`;
+
+const ServerClock = styled.time`
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 11px 4px;
+  color: #ffd56a;
+  background:
+    linear-gradient(180deg, rgba(255, 213, 106, 0.07), transparent 42%),
+    #10160f;
+  border: 1px solid #3d4a2c;
+  border-radius: 5px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 213, 106, 0.12),
+    inset 0 -8px 12px rgba(0, 0, 0, 0.35);
+  font-family: "B612 Mono", "IBM Plex Mono", "ui-monospace", monospace;
+  font-size: 16px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.14em;
+  line-height: 1;
+  white-space: nowrap;
+  text-shadow: 0 0 10px rgba(255, 196, 70, 0.35);
+  pointer-events: none;
+
+  @media (max-width: 700px) {
+    gap: 6px;
+    padding: 4px 8px 3px;
+    font-size: 12px;
+    letter-spacing: 0.1em;
+  }
+`;
+
+const ClockDigits = styled.span`
+  display: inline-flex;
+  align-items: baseline;
+`;
+
+const ClockColon = styled.span`
+  display: inline-block;
+  width: 0.62em;
+  color: #c9a84a;
+  text-align: center;
+  letter-spacing: 0;
+  opacity: 0.82;
+`;
+
+const ClockZone = styled.span`
+  color: #b7c48a;
+  font-size: 10px;
+  font-weight: 400;
+  letter-spacing: 0.18em;
+  text-shadow: none;
+  opacity: 0.9;
+
+  @media (max-width: 700px) {
+    font-size: 8px;
+  }
+`;
+
+const DropdownMenu = styled.div<{ $visible: boolean }>`
+  display: ${(props) => (props.$visible ? 'block' : 'none')};
+  position: absolute;
+  top: 100%;
+  left: 0;
+  background-color: #34495e;
+  border-radius: 6px;
+  overflow: hidden;
+  white-space: nowrap;
+  z-index: 10001;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+  min-width: 150px;
+  margin-top: 5px;
+`;
+
+const Menu = styled.div`
+  position: fixed;
+  top: 80px;
+  right: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  z-index: 10002;
+`;
+
+const Logo = styled.img`
+  height: 40px;
+  width: auto;
+  max-width: 120px;
+  cursor: pointer;
+  transition: transform 0.2s;
+  object-fit: contain;
+
+  &:hover {
+    transform: scale(1.05);
+  }
+`;
+
+const NavButtons = styled.div`
+  display: flex;
+  gap: 10px;
+  position: relative;
+  margin-left: 20px;
+`;
+
+const TopBarButton = styled.button`
+  cursor: pointer;
+  background: transparent;
+  color: white;
+  border: none;
+  padding: 8px 20px;
+  font-size: 16px;
+  font-weight: 600;
+  border-radius: 6px;
+  transition: all 0.2s;
+  display: flex;
+  align-items: center;
+  position: relative;
+
+  &:before {
+    content: '';
+    position: absolute;
+    top: -10px;
+    left: -10px;
+    right: -10px;
+    bottom: -10px;
+    background: transparent;
+    border-radius: 6px;
+    transition: all 0.2s;
+  }
+
+  &:hover {
+    background: #34495e;
+    transform: translateY(-2px);
+  }
+
+  &:active {
+    transform: translateY(0);
+  }
+`;
+
+const DropdownWrapper = styled.div`
+  position: relative;
+  display: inline-block;
+`;
+
+const DropdownItem = styled.button`
+  display: block;
+  width: 100%;
+  background: transparent;
+  color: white;
+  font-weight: 500;
+  border: none;
+  padding: 12px 15px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.2s;
+  pointer-events: auto;
+
+  &:hover {
+    background-color: #3d566e;
+  }
+
+  &:not(:last-child) {
+    border-bottom: 1px solid #2c3e50;
+  }
+`;
+
+const StatsContainer = styled.div`
+  display: flex;
+  align-items: center;
+  gap: 15px;
+`;
+
+const StatDisplay = styled.div`
+  display: flex;
+  align-items: center;
+  background: #34495e;
+  padding: 6px 12px;
+  border-radius: 20px;
+  font-weight: 600;
+  gap: 6px;
+  height: 36px;
+  transition: transform 0.2s;
+
+  &:hover {
+    transform: scale(1.05);
+  }
+`;
+
+const StatIcon = styled.span`
+  font-size: 18px;
+  display: flex;
+  align-items: center;
+`;
+
+const CoinIcon = styled(StatIcon)`
+  color: gold;
+`;
+
+const HeartIcon = styled(StatIcon)`
+  color: #ff4d4d;
+`;
+
+const NotificationWrapper = styled.div`
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+`;
+
+const NotificationButton = styled(TopBarButton)`
+  padding: 8px 12px;
+  font-size: 18px;
+`;
+
+const NotificationBadge = styled.span`
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: tomato;
+  color: white;
+  font-size: 12px;
+  border-radius: 999px;
+`;
+
+const NotificationDropdown = styled(DropdownMenu)`
+  right: 0;
+  left: auto;
+  width: min(440px, calc(100vw - 24px));
+  min-width: 360px;
+  max-height: min(70vh, 560px);
+  overflow: hidden;
+  white-space: normal;
+  background-color: #2c3e50;
+  display: ${({ $visible }) => ($visible ? "flex" : "none")};
+  flex-direction: column;
+`;
+
+const NotificationHeader = styled.div`
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-bottom: 1px solid #1f2d3a;
+  flex-shrink: 0;
+`;
+
+const NotificationTitle = styled.strong`
+  font-size: 15px;
+`;
+
+const ClearNotificationsButton = styled.button`
+  border: 0;
+  border-radius: 999px;
+  padding: 6px 12px;
+  background: #1d9bf0;
+  color: white;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+
+  &:disabled {
+    background: #4a5d70;
+    color: #c5d0da;
+    cursor: default;
+  }
+`;
+
+const NotificationList = styled.div`
+  overflow-y: auto;
+  flex: 1;
+  min-height: 180px;
+`;
+
+const NotificationItemButton = styled.button`
+  width: 100%;
+  background: transparent;
+  color: white;
+  border: none;
+  padding: 14px 16px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 14px;
+  white-space: normal;
+  border-bottom: 1px solid #243342;
+
+  &:hover {
+    background-color: #3d566e;
+  }
+
+  &:disabled {
+    cursor: default;
+    opacity: 0.7;
+  }
+`;
+
+const NotificationMessage = styled.span`
+  display: block;
+  color: white;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+`;
+
+const NotificationTime = styled.span`
+  color: #b0c5d6;
+  font-size: 12px;
+`;
+
+const MenuItem = styled.div`
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid white;
+  height: 50px;
+  width: 50px;
+  border-radius: 50%;
+  z-index: 1010;
+  background-color: #111;
+
+  svg {
+    width: 30px;
+    fill: white;
+  }
+
+  &.log-out {
+    border-color: tomato;
+
+    svg {
+      fill: tomato;
+    }
+  }
+
+  &:hover {
+    background-color: #444;
+  }
+`;
+
+interface DropdownItemConfig {
+  label: string;
+  path?: string;
+  onClick?: () => void;
+}
+
+interface TopBarNavButton {
+  key: string;
+  label: string;
+  path?: string;
+  onClick?: () => void;
+  dropdownItems?: DropdownItemConfig[];
+}
+
+interface TopBarMenuItem {
+  key: string;
+  to?: string;
+  onClick?: () => void;
+  icon?: ReactNode;
+  className?: string;
+  title?: string;
+}
+
+interface NotificationItem {
+  id: string;
+  message: string;
+  isFromSystem: boolean;
+  isRead: boolean;
+  timestamp: any;
+  redirectedTo: string | null;
+}
+
+interface TopBarProps {
+  coinCount: number | null;
+  navButtons?: TopBarNavButton[];
+  menuItems?: TopBarMenuItem[];
+  logoLink?: string;
+  showStats?: boolean;
+  rightContent?: ReactNode;
+}
+
+export default function TopBar({
+  coinCount,
+  navButtons,
+  menuItems,
+  logoLink = "/",
+  showStats = true,
+  rightContent,
+}: TopBarProps) {
+  const navigate = useNavigate();
+  const { language, t } = useLanguage();
+  const [openDropdownId, setOpenDropdownId] = useState<string | null>(null);
+  const [hearts, setHearts] = useState<number | null>(null);
+  const [liveCoins, setLiveCoins] = useState<number | null>(null);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [showNotifications, setShowNotifications] = useState(false);
+  const clockOrigin = useRef({ server: Date.now(), perf: performance.now() });
+  const [clockMs, setClockMs] = useState(() => Date.now());
+  const currentUser = auth.currentUser;
+
+  useEffect(() => {
+    const fontId = "gadtac-clock-font";
+    if (!document.getElementById(fontId)) {
+      const fontLink = document.createElement("link");
+      fontLink.id = fontId;
+      fontLink.rel = "stylesheet";
+      fontLink.href =
+        "https://fonts.googleapis.com/css2?family=B612+Mono:wght@400;700&display=swap";
+      document.head.appendChild(fontLink);
+    }
+
+    let active = true;
+    let timeoutId = 0;
+    let synced = false;
+
+    const currentClockMs = () =>
+      clockOrigin.current.server + (performance.now() - clockOrigin.current.perf);
+
+    const scheduleNext = () => {
+      window.clearTimeout(timeoutId);
+      const now = currentClockMs();
+      timeoutId = window.setTimeout(() => {
+        if (!active) return;
+        setClockMs(currentClockMs());
+        scheduleNext();
+      }, Math.max(16, 1000 - (now % 1000)));
+    };
+
+    const applySync = (serverTime: number, receivedAt: number) => {
+      const incoming = serverTime + (performance.now() - receivedAt);
+      const current = currentClockMs();
+      if (synced && Math.abs(incoming - current) < 1200) {
+        return;
+      }
+      synced = true;
+      clockOrigin.current = { server: serverTime, perf: receivedAt };
+      setClockMs(currentClockMs());
+      scheduleNext();
+    };
+
+    const syncServerTime = async () => {
+      const requestStartedAt = performance.now();
+
+      try {
+        const response = await fetch("/", { method: "HEAD", cache: "no-store" });
+        const responseReceivedAt = performance.now();
+        const dateHeader = response.headers.get("Date");
+        const parsed = dateHeader ? Date.parse(dateHeader) : NaN;
+
+        if (!response.ok || !Number.isFinite(parsed)) {
+          throw new Error("The app server did not return a valid Date header.");
+        }
+
+        if (active) {
+          applySync(
+            parsed + 500 + (responseReceivedAt - requestStartedAt) / 2,
+            responseReceivedAt
+          );
+        }
+      } catch (error) {
+        console.error("Could not synchronize the top-bar clock with the server:", error);
+      }
+    };
+
+    setClockMs(currentClockMs());
+    scheduleNext();
+    void syncServerTime();
+    const syncInterval = window.setInterval(() => void syncServerTime(), 60_000);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timeoutId);
+      window.clearInterval(syncInterval);
+    };
+  }, []);
+
+  const defaultNavButtons: TopBarNavButton[] = [
+    {
+      key: "notes",
+      label: t("nav.notes"),
+      dropdownItems: [
+        { label: t("nav.notes"), path: "/notes" },
+        { label: t("nav.preprints"), path: "/papers" },
+      ],
+    },
+    {
+      key: "playground",
+      label: t("nav.playground"),
+      dropdownItems: [
+        { label: t("nav.problems"), path: "/playground" },
+        { label: t("nav.problemSets"), path: "/problem-sets" },
+        { label: t("nav.createLocal"), path: "/create-local-problem" },
+        { label: t("nav.createGadtac"), path: "/create-problem" },
+        { label: t("nav.challenges"), path: "/challenges" },
+      ],
+    },
+    {
+      key: "social",
+      label: t("nav.social"),
+      dropdownItems: [
+        { label: t("nav.gadtacGlobal"), path: "/gadtac-global" },
+        { label: t("nav.gammas"), path: "/gammas" },
+        { label: t("nav.bonfire"), path: "/bonfire" },
+      ],
+    },
+    {
+      key: "contests",
+      label: t("nav.contests"),
+      path: "/contests",
+    },
+  ];
+
+  const navItems = navButtons ?? defaultNavButtons;
+
+  const onLogOut = async () => {
+    const ok = confirm(t("menu.logoutConfirm"));
+    if (ok) {
+      await signOut(auth);
+      navigate("/login");
+    }
+  };
+
+  const defaultMenuItems: TopBarMenuItem[] = [
+    {
+      key: "profile",
+      to: "/profile",
+      title: t("menu.profile"),
+      icon: (
+        <svg
+          fill="currentColor"
+          viewBox="0 0 20 20"
+          xmlns="http://www.w3.org/2000/svg"
+          aria-hidden="true"
+        >
+          <path d="M10 8a3 3 0 100-6 3 3 0 000 6zM3.465 14.493a1.23 1.23 0 00.41 1.412A9.957 9.957 0 0010 18c2.31 0 4.438-.784 6.131-2.1.43-.333.604-.903.408-1.41a7.002 7.002 0 00-13.074.003z" />
+        </svg>
+      ),
+    },
+    {
+      key: "bonfire",
+      to: "/bonfire",
+      title: t("menu.bonfire"),
+      icon: (
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          viewBox="0 0 24 24"
+          fill="none"
+          className="size-6"
+        >
+          <path
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            d="M15.362 5.214A8.252 8.252 0 0 1 12 21 8.25 8.25 0 0 1 6.038 7.047 8.287 8.287 0 0 0 9 9.601a8.983 8.983 0 0 1 3.361-6.867 8.21 8.21 0 0 0 3 2.48Z"
+          />
+        </svg>
+      ),
+    },
+    {
+      key: "logout",
+      onClick: onLogOut,
+      className: "log-out",
+      title: t("menu.logOut"),
+      icon: (
+        <svg
+          fill="currentColor"
+          viewBox="0 0 20 20"
+          xmlns="http://www.w3.org/2000/svg"
+          aria-hidden="true"
+        >
+          <path
+            clipRule="evenodd"
+            fillRule="evenodd"
+            d="M3 4.25A2.25 2.25 0 015.25 2h5.5A2.25 2.25 0 0113 4.25v2a.75.75 0 01-1.5 0v-2a.75.75 0 00-.75-.75h-5.5a.75.75 0 00-.75.75v11.5c0 .414.336.75.75.75h5.5a.75.75 0 00.75-.75v-2a.75.75 0 011.5 0v2A2.25 2.25 0 0110.75 18h-5.5A2.25 2.25 0 013 15.75V4.25z"
+          />
+          <path
+            clipRule="evenodd"
+            fillRule="evenodd"
+            d="M19 10a.75.75 0 00-.75-.75H8.704l1.048-.943a.75.75 0 10-1.004-1.114l-2.5 2.25a.75.75 0 000 1.114l2.5 2.25a.75.75 0 101.004-1.114l-1.048-.943h9.546A.75.75 0 0019 10z"
+          />
+        </svg>
+      ),
+    },
+  ];
+
+  const menuItemList = menuItems ?? defaultMenuItems;
+
+  useEffect(() => {
+    if (!currentUser?.uid) return;
+
+    const interval = setInterval(async () => {
+      try {
+        const usersRef = collection(db, "users");
+        const q = query(usersRef, where("id", "==", currentUser.uid));
+        const querySnapshot = await getDocs(q);
+
+        if (!querySnapshot.empty) {
+          const userDoc = querySnapshot.docs[0];
+
+          if (userDoc.id !== currentUser.uid) {
+            const newUserRef = doc(db, "users", currentUser.uid);
+            await setDoc(newUserRef, {
+              ...userDoc.data(),
+              id: currentUser.uid,
+              lastVisit: new Date().toISOString(),
+            });
+            await deleteDoc(userDoc.ref);
+          } else {
+            const userRef = doc(db, "users", currentUser.uid);
+            await updateDoc(userRef, {
+              lastVisit: new Date().toISOString(),
+            });
+          }
+        }
+      } catch (err) {
+        console.error("Error updating lastVisit:", err);
+      }
+    }, 30000);
+
+    return () => clearInterval(interval);
+  }, [currentUser]);
+
+  useEffect(() => {
+    if (!currentUser) return;
+    syncStreak(currentUser.uid)
+      .then(() => syncUserProgress(currentUser.uid))
+      .catch((error) => {
+        console.error("Error reconciling streak and rating:", error);
+      });
+  }, [currentUser]);
+
+  useEffect(() => {
+    if (!currentUser) return;
+
+    const usersRef = collection(db, "users");
+    const q = query(usersRef, where("id", "==", currentUser.uid));
+
+    const unsubscribe = onSnapshot(
+      q,
+      (querySnapshot) => {
+        if (querySnapshot.empty) {
+          setHearts(5);
+          setLiveCoins(null);
+          setNotifications([]);
+          setUnreadCount(0);
+          return;
+        }
+
+        const userDoc =
+          querySnapshot.docs.find((entry) => entry.id === currentUser.uid) ??
+          querySnapshot.docs[0];
+        const userData = userDoc.data();
+        setHearts(userData.hearts ?? 5);
+        setLiveCoins(typeof userData.coins === "number" ? userData.coins : 0);
+
+        const items = Array.isArray(userData.notifications)
+          ? userData.notifications.map((item: any, index: number) => ({
+              id: item.id || `${userDoc.id}-${index}`,
+              message: item.message || "",
+              isFromSystem: item.isFromSystem ?? false,
+              isRead: item.isRead ?? false,
+              timestamp: item.timestamp?.toDate ? item.timestamp.toDate() : item.timestamp || null,
+              redirectedTo: item.redirectedTo || null,
+            }))
+          : [];
+
+        setNotifications(items);
+        setUnreadCount(items.filter((item) => !item.isRead).length);
+      },
+      (err) => {
+        console.error("Error listening for user updates:", err);
+      }
+    );
+
+    return () => unsubscribe();
+  }, [currentUser]);
+
+  const handleNotificationClick = async (notification: NotificationItem) => {
+    if (!currentUser) return;
+
+    setShowNotifications(false);
+
+    try {
+      const usersRef = collection(db, "users");
+      const q = query(usersRef, where("id", "==", currentUser.uid));
+      const querySnapshot = await getDocs(q);
+      if (querySnapshot.empty) return;
+
+      const userDoc = querySnapshot.docs[0];
+      const userData = userDoc.data();
+      const currentNotifications = Array.isArray(userData.notifications)
+        ? userData.notifications
+        : [];
+
+      const updatedNotifications = currentNotifications.map((item: any) =>
+        item.id === notification.id
+          ? {
+              ...item,
+              isRead: true,
+            }
+          : item
+      );
+
+      await updateDoc(userDoc.ref, { notifications: updatedNotifications });
+    } catch (err) {
+      console.error("Error marking notification read:", err);
+    }
+
+    if (notification.redirectedTo) {
+      navigate(notification.redirectedTo);
+    }
+  };
+
+  const handleClearNotifications = async () => {
+    if (!currentUser || notifications.length === 0) return;
+
+    try {
+      const usersRef = collection(db, "users");
+      const q = query(usersRef, where("id", "==", currentUser.uid));
+      const querySnapshot = await getDocs(q);
+      if (querySnapshot.empty) return;
+
+      const userDoc =
+        querySnapshot.docs.find((entry) => entry.id === currentUser.uid) ??
+        querySnapshot.docs[0];
+      await updateDoc(userDoc.ref, { notifications: [] });
+      setNotifications([]);
+      setUnreadCount(0);
+    } catch (err) {
+      console.error("Error clearing notifications:", err);
+    }
+  };
+
+  const handleBellToggle = () => {
+    setShowNotifications((prev) => !prev);
+  };
+
+  const handleDropdownHover = (id: string, open: boolean) => {
+    setOpenDropdownId(open ? id : null);
+  };
+
+  const renderHearts = () => {
+    if (hearts === null) return "🤍🤍🤍🤍🤍";
+
+    return Array(5)
+      .fill(0)
+      .map((_, i) => (
+        <HeartIcon key={i}>{i < hearts ? "❤️" : "🤍"}</HeartIcon>
+      ));
+  };
+
+  const clockDate = new Date(clockMs);
+  const padClock = (value: number) => String(value).padStart(2, "0");
+  const clockZone =
+    new Intl.DateTimeFormat(undefined, { timeZoneName: "short" })
+      .formatToParts(clockDate)
+      .find((part) => part.type === "timeZoneName")?.value ?? "";
+
+  return (
+    <TopBarContainer>
+      <ServerClock dateTime={clockDate.toISOString()}>
+        <ClockDigits>
+          {padClock(clockDate.getHours())}
+          <ClockColon>:</ClockColon>
+          {padClock(clockDate.getMinutes())}
+          <ClockColon>:</ClockColon>
+          {padClock(clockDate.getSeconds())}
+        </ClockDigits>
+        {clockZone ? <ClockZone>{clockZone}</ClockZone> : null}
+      </ServerClock>
+      <div style={{ display: "flex", alignItems: "center" }}>
+        <Logo src={gadtacLogo} alt="Gadtac Logo" onClick={() => navigate(logoLink)} />
+
+        <NavButtons>
+          {navItems.map((item) =>
+            item.dropdownItems ? (
+              <DropdownWrapper
+                key={item.key}
+                onMouseEnter={() => handleDropdownHover(item.key, true)}
+                onMouseLeave={() => handleDropdownHover(item.key, false)}
+              >
+                <TopBarButton>{item.label}</TopBarButton>
+                <DropdownMenu $visible={openDropdownId === item.key}>
+                  {item.dropdownItems.map((dropdownItem) => (
+                    <DropdownItem
+                      key={dropdownItem.label}
+                      onClick={() => {
+                        if (dropdownItem.onClick) {
+                          dropdownItem.onClick();
+                        } else if (dropdownItem.path) {
+                          navigate(dropdownItem.path);
+                        }
+                      }}
+                    >
+                      {dropdownItem.label}
+                    </DropdownItem>
+                  ))}
+                </DropdownMenu>
+              </DropdownWrapper>
+            ) : (
+              <TopBarButton
+                key={item.key}
+                onClick={() => {
+                  if (item.onClick) {
+                    item.onClick();
+                  } else if (item.path) {
+                    navigate(item.path);
+                  }
+                }}
+              >
+                {item.label}
+              </TopBarButton>
+            )
+          )}
+        </NavButtons>
+      </div>
+
+      <StatsContainer>
+        {showStats && (
+          <>
+            <StatDisplay>{renderHearts()}</StatDisplay>
+            <StatDisplay>
+              <CoinIcon>🪙</CoinIcon>
+              {(liveCoins ?? coinCount) !== null ? liveCoins ?? coinCount : t("common.loading")}
+            </StatDisplay>
+            <CoinShop />
+          </>
+        )}
+        <NotificationWrapper>
+          <NotificationButton onClick={handleBellToggle} title={t("notifications.title")}>
+            🔔
+            {unreadCount > 0 && <NotificationBadge>{unreadCount}</NotificationBadge>}
+          </NotificationButton>
+          <NotificationDropdown $visible={showNotifications}>
+            <NotificationHeader>
+              <NotificationTitle>{t("notifications.title")}</NotificationTitle>
+              <ClearNotificationsButton
+                type="button"
+                disabled={notifications.length === 0}
+                onClick={handleClearNotifications}
+              >
+                {t("notifications.clear")}
+              </ClearNotificationsButton>
+            </NotificationHeader>
+            <NotificationList>
+              {notifications.length === 0 ? (
+                <NotificationItemButton disabled>
+                  {t("notifications.empty")}
+                </NotificationItemButton>
+              ) : (
+                notifications.map((notification) => (
+                  <NotificationItemButton
+                    key={notification.id}
+                    onClick={() => handleNotificationClick(notification)}
+                  >
+                    <NotificationMessage>
+                      {notification.message}
+                    </NotificationMessage>
+                    <NotificationTime>
+                      {notification.timestamp
+                        ? new Date(notification.timestamp).toLocaleString(language)
+                        : t("notifications.noTimestamp")}
+                    </NotificationTime>
+                  </NotificationItemButton>
+                ))
+              )}
+            </NotificationList>
+          </NotificationDropdown>
+        </NotificationWrapper>
+        {rightContent}
+      </StatsContainer>
+
+      <Menu>
+        {menuItemList.map((item) => {
+          const content = item.icon ?? item.title ?? item.key;
+          if (item.to) {
+            return (
+              <Link key={item.key} to={item.to} title={item.title}>
+                <MenuItem className={item.className}>{content}</MenuItem>
+              </Link>
+            );
+          }
+
+          return (
+            <MenuItem
+              key={item.key}
+              className={item.className}
+              onClick={item.onClick}
+              title={item.title}
+            >
+              {content}
+            </MenuItem>
+          );
+        })}
+      </Menu>
+    </TopBarContainer>
+  );
+}

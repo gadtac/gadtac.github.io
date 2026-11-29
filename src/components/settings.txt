@@ -1,0 +1,56 @@
+문제 편집기 설정 창에서는 다음과 같은 구성이 있다.
+
+;;;;;;;;
+[[[[]]]]
+++++----
+++++----
+++++----
+++++----
+
+[;] 타이틀 (Editor Settings) 
+[[]] Default / Nano 중에서 선택
+
+[+] : 단축키
+[-] : 기능
+
++ 에 적당한 조작을 하여 무슨 단축키로 설정할지 수정할 수 있음, 유저도 or 등의 연산자를 통해 여러
+키 동작이 하나의 기능을 하도록 할 수 있음
+(Default를 선택하더라도 적당한 조작을 하여 Ctrl+1이 복사가 되게 하는 등의 설정이 가능함)
+저장한 설정안은 유저의 editorSetting 필드에 저장 (editorSetting 수정에 문제가 없도록
+rules.txt를 수정할 것) 
+
+키가 표시되는 [+]칸에서는 실제 키보트 키 처럼 보이게 박스 안에 글을 넣은 형식으로 표시할 것
+
+
+Default
+Ctrl+S : 저장
+Esc : 종료
+Ctrl+X : 삭제
+Ctrl+N : 새 창 열고 새 문서 등장
+Ctrl+Z : 실행 취소
+Ctrl+Y : 다시 실행
+Ctrl+C : 복사
+Ctrl+V : 붙여넣기
+Ctrl+A : 전체 선택
+Ctrl+F : 찾기 
+Ctrl+H : 찾아 바꾸기
+Ctrl + B	굵게
+Ctrl + I	기울임
+Ctrl + U	밑줄
+
+Nano
+
+Ctrl + O   저장
+Ctrl + X   종료
+Ctrl + K   한 줄 잘라내기
+Ctrl + N   다음 줄로 이동
+Alt  + U   실행 취소
+Alt  + E   다시 실행
+Alt  + 6   복사
+Ctrl + U   붙여넣기
+Ctrl + W   찾기
+Ctrl + \   찾아 바꾸기
+
+Default에 있지만 Nano에 없는 단축키, Nano에 있지만 Default에 있는 단축키는 모두
+사용자가 지정하여 사용할 수 있다 이를테면 Default를 선택한 뒤, Ctrl+K를 한 줄 잘라내기로 정할 수 있다.
+setting에 있는 단축키가 create-local-problem에서 실행되도록 create-local-problem을 조작하는건 덤이다.

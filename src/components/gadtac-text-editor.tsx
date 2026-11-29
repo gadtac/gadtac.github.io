@@ -1,0 +1,1277 @@
+import React, {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from "react";
+import styled from "styled-components";
+import ReactMarkdown from "react-markdown";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
+import "katex/dist/katex.min.css";
+import {
+  collection,
+  getDocs,
+  query,
+  updateDoc,
+  where,
+} from "firebase/firestore";
+import { User } from "firebase/auth";
+import { db } from "../firebase";
+import { ensureUserDocumentAtUid, getUserDocument, userDocumentRef } from "../user-document";
+import FindReplaceWidget from "./find-replace-widget.tsx";
+import EditorSettingsModal, {
+  CHORD_GAP_MS,
+  EditorSetting,
+  MAX_PAIR_SLOTS,
+  MODIFIER_PAIRS,
+  PEARL_COLORS,
+  getDefaultEditorSetting,
+  getKeyToken,
+  insertPearlMarker,
+  isAllowedKey,
+  isModifierOnlyCombo,
+  listPearlHits,
+  mergeEditorSetting,
+  migratePearlMarkers,
+  nextPearlId,
+  pearlSnippet,
+  removePearlRange,
+  splitKeybinds,
+  stripPearlMarkers,
+} from "./editor-settings-modal";
+import PearlMenuModal from "./pearl-menu-modal";
+
+export const EditorPage = styled.div`
+  display: flex;
+  flex-direction: column;
+  width: 90vw;
+  max-width: 1500px;
+  height: calc(100vh - 80px);
+  min-height: 760px;
+  margin: 68px auto 12px;
+  background-color: #121212;
+  border-radius: 10px;
+  position: relative;
+  padding: 10px;
+  box-sizing: border-box;
+  gap: 10px;
+  overflow: hidden;
+
+  @media (max-width: 700px) {
+    width: calc(100% - 20px);
+    height: calc(100dvh - 84px);
+    min-height: 0;
+    margin: 72px 10px 12px;
+  }
+`;
+
+const EditorBody = styled.div`
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  gap: 10px;
+  overflow-y: auto;
+`;
+
+export const ActiveBar = styled.div`
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+  background-color: #1e1e1e;
+  padding: 8px 16px;
+  border-radius: 8px;
+  color: #1d9bf0;
+  font-weight: bold;
+  font-size: 15px;
+  border: 1px solid #1d9bf0;
+  gap: 12px;
+`;
+
+export const ActiveBadge = styled.span`
+  color: #ffffff;
+  font-weight: normal;
+  margin-left: 8px;
+`;
+
+export const TitleInput = styled.input`
+  width: 100%;
+  flex-shrink: 0;
+  padding: 12px 16px;
+  font-size: 18px;
+  border: none;
+  border-radius: 8px;
+  background-color: #1e1e1e;
+  color: white;
+  font-family: "Courier New", Courier, monospace;
+  outline: none;
+  box-sizing: border-box;
+`;
+
+export const ButtonRow = styled.div`
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+`;
+
+export const Button = styled.button<{ danger?: boolean; warning?: boolean }>`
+  padding: 10px 20px;
+  background-color: ${(props) =>
+    props.danger ? "#e53935" : props.warning ? "#f57c00" : "#1d9bf0"};
+  color: white;
+  font-weight: bold;
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 16px;
+  white-space: nowrap;
+
+  &:hover {
+    background-color: ${(props) =>
+      props.danger ? "#c62828" : props.warning ? "#e65100" : "#1681cc"};
+  }
+
+  &:disabled {
+    background-color: #555;
+    cursor: not-allowed;
+  }
+`;
+
+export const ErrorMessage = styled.div`
+  color: #ff6b6b;
+  font-size: 14px;
+  padding: 4px 0;
+  word-break: break-word;
+  flex-shrink: 0;
+`;
+
+export const ProjectList = styled.ul`
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  background-color: #1e1e1e;
+  border-radius: 8px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+`;
+
+const EditorOverlay = styled.div`
+  position: absolute;
+  inset: 10px;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  background: #161616;
+  border: 1px solid #394a59;
+  border-radius: 10px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+`;
+
+export const ProjectListItem = styled.li`
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 15px;
+  border-bottom: 1px solid #444;
+  color: white;
+  font-size: 18px;
+
+  &:hover {
+    background-color: #2a2a2a;
+  }
+`;
+
+export const ProjectTitleClickable = styled.span`
+  cursor: pointer;
+  flex: 1;
+
+  &:hover {
+    text-decoration: underline;
+  }
+`;
+
+export const DeleteIconButton = styled.button`
+  background-color: transparent;
+  color: #ff6b6b;
+  border: 1px solid #ff6b6b;
+  border-radius: 6px;
+  padding: 4px 10px;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: bold;
+
+  &:hover {
+    background-color: #ff6b6b;
+    color: white;
+  }
+`;
+
+const ContentWrapper = styled.div`
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 420px;
+  gap: 20px;
+
+  @media (max-width: 700px) {
+    flex-direction: column;
+    min-height: 280px;
+    gap: 10px;
+  }
+`;
+
+const HighlightOverlay = styled.div<{ $compact?: boolean }>`
+  position: absolute;
+  inset: 0;
+  padding: ${(props) => (props.$compact ? "12px 16px" : "20px")};
+  font-size: ${(props) => (props.$compact ? "18px" : "16px")};
+  font-family: "Courier New", Courier, monospace;
+  line-height: 1.45;
+  letter-spacing: 0;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+  color: transparent;
+  pointer-events: none;
+  overflow: hidden;
+  box-sizing: border-box;
+  border-radius: ${(props) => (props.$compact ? "8px" : "10px")};
+  z-index: 0;
+
+  mark.search-match {
+    background-color: #ffe066;
+    color: transparent;
+    border-radius: 2px;
+  }
+
+  mark.search-active {
+    background-color: #ff922b;
+    color: transparent;
+    border-radius: 2px;
+  }
+`;
+
+const PearlOverlay = styled(HighlightOverlay)`
+  z-index: 2;
+
+  .pearl-star {
+    position: absolute;
+    left: 0;
+    top: 0;
+    line-height: 1.45;
+    font-weight: 400;
+    animation: pearlGloom 2.4s ease-in-out infinite;
+    pointer-events: none;
+  }
+
+  @keyframes pearlGloom {
+    0%,
+    100% {
+      opacity: 0.62;
+      text-shadow: 0 0 3px currentColor, 0 0 8px currentColor;
+    }
+    50% {
+      opacity: 1;
+      text-shadow: 0 0 6px currentColor, 0 0 14px currentColor, 0 0 22px currentColor;
+    }
+  }
+`;
+
+const ShortcutNotice = styled.div`
+  flex-shrink: 0;
+  padding: 10px 14px;
+  border: 1px solid #2c5282;
+  border-radius: 8px;
+  background: #101820;
+  color: #c5d4e3;
+  font-size: 13px;
+  line-height: 1.45;
+
+  strong {
+    color: #fff;
+  }
+
+  code {
+    font-family: "Courier New", Courier, monospace;
+    color: #7ec8ff;
+  }
+`;
+
+const FieldBox = styled.textarea<{ $compact?: boolean }>`
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  padding: ${(props) => (props.$compact ? "12px 16px" : "20px")};
+  font-size: ${(props) => (props.$compact ? "18px" : "16px")};
+  border: none;
+  outline: none;
+  resize: none;
+  overflow: auto;
+  background-color: transparent;
+  color: #ffffff;
+  font-family: "Courier New", Courier, monospace;
+  line-height: 1.45;
+  letter-spacing: 0;
+  border-radius: ${(props) => (props.$compact ? "8px" : "10px")};
+  box-sizing: border-box;
+  position: relative;
+  z-index: 1;
+`;
+
+const FieldWrapper = styled.div<{ $compact?: boolean }>`
+  position: relative;
+  ${(props) =>
+    props.$compact
+      ? `
+    width: 100%;
+    height: 70px;
+    flex: none;
+    flex-shrink: 0;
+  `
+      : `
+    flex: 1;
+    width: 0;
+    min-height: 280px;
+  `}
+  background-color: #1e1e1e;
+  border-radius: ${(props) => (props.$compact ? "8px" : "10px")};
+
+  @media (max-width: 700px) {
+    width: 100%;
+  }
+`;
+
+const PreviewBox = styled.div`
+  flex: 1;
+  width: 0;
+  min-height: 280px;
+  padding: 20px;
+  overflow-y: auto;
+  background-color: rgb(0, 57, 32);
+  color: #ffffff;
+  font-size: 16px;
+  border-radius: 10px;
+  box-sizing: border-box;
+
+  @media (max-width: 700px) {
+    width: 100%;
+  }
+
+  p { margin: 0 0 10px; }
+  h1, h2, h3, h4, h5, h6 { margin: 10px 0; font-weight: bold; }
+  ul, ol { margin: 10px 0; padding-left: 20px; }
+  li { margin-bottom: 5px; }
+  code {
+    background-color: #333;
+    color: #ffd700;
+    padding: 2px 4px;
+    border-radius: 4px;
+    font-family: monospace;
+  }
+  pre {
+    background-color: #333;
+    color: #ffd700;
+    padding: 10px;
+    border-radius: 5px;
+    overflow-x: auto;
+  }
+  blockquote {
+    margin: 10px 0;
+    padding-left: 15px;
+    border-left: 4px solid #1d9bf0;
+    color: #aaa;
+    font-style: italic;
+  }
+  em, i { font-style: italic; }
+  strong, b { font-weight: bold; }
+`;
+
+function scrollTextareaToOffset(textarea: HTMLTextAreaElement, offset: number) {
+  const style = window.getComputedStyle(textarea);
+  const mirror = document.createElement("div");
+  mirror.style.position = "absolute";
+  mirror.style.visibility = "hidden";
+  mirror.style.whiteSpace = "pre-wrap";
+  mirror.style.overflowWrap = "break-word";
+  mirror.style.width = `${textarea.clientWidth}px`;
+  mirror.style.font = style.font;
+  mirror.style.lineHeight = style.lineHeight;
+  mirror.style.letterSpacing = style.letterSpacing;
+  mirror.style.padding = style.padding;
+  mirror.style.boxSizing = style.boxSizing;
+  const before = document.createElement("span");
+  before.textContent = textarea.value.slice(0, offset);
+  const caret = document.createElement("span");
+  caret.textContent = textarea.value[offset] || ".";
+  mirror.append(before, caret);
+  document.body.appendChild(mirror);
+  const top = caret.offsetTop;
+  document.body.removeChild(mirror);
+  textarea.scrollTop = Math.max(0, top - textarea.clientHeight / 2);
+}
+
+function syncOverlays(textarea: HTMLTextAreaElement, overlays: Array<HTMLDivElement | null>) {
+  overlays.forEach((overlay) => {
+    if (!overlay) return;
+    overlay.scrollTop = textarea.scrollTop;
+    overlay.scrollLeft = textarea.scrollLeft;
+  });
+}
+
+function renderPearlText(text: string) {
+  const hits = listPearlHits(text);
+  if (hits.length === 0) return text;
+  const nodes: React.ReactNode[] = [];
+  let cursor = 0;
+  hits.forEach((hit) => {
+    if (hit.index > cursor) nodes.push(text.slice(cursor, hit.index));
+    nodes.push(
+      <span
+        key={`pearl-${hit.id}-${hit.index}`}
+        style={{ position: "relative", display: "inline-block", width: 0, overflow: "visible" }}
+      >
+        <span className="pearl-star" style={{ color: PEARL_COLORS[hit.id % PEARL_COLORS.length] }}>
+          *
+        </span>
+      </span>
+    );
+    cursor = hit.index + hit.length;
+  });
+  if (cursor < text.length) nodes.push(text.slice(cursor));
+  return nodes;
+}
+
+export type GadtacTextEditorHandle = {
+  closeFind: () => void;
+};
+
+export type GadtacExtraField = {
+  value: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+};
+
+type GadtacTextEditorProps = {
+  user: User | null;
+  status: React.ReactNode;
+  statusAction?: React.ReactNode;
+  error?: React.ReactNode;
+  header?: React.ReactNode;
+  title: string;
+  onTitleChange: (title: string) => void;
+  titlePlaceholder?: string;
+  titleDisabled?: boolean;
+  value: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+  extra?: GadtacExtraField;
+  readOnly?: boolean;
+  toolbar?: React.ReactNode;
+  overlay?: React.ReactNode;
+  children?: React.ReactNode;
+  onSave?: () => Promise<boolean | void> | boolean | void;
+  onExit?: () => Promise<void> | void;
+  onNew?: () => void;
+  onDelete?: () => void;
+};
+
+const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProps>(
+  function GadtacTextEditor(
+    {
+      user,
+      status,
+      statusAction,
+      error,
+      header,
+      title,
+      onTitleChange,
+      titlePlaceholder = "Enter title...",
+      titleDisabled = false,
+      value,
+      onChange,
+      placeholder = "Write here...",
+      extra,
+      readOnly = false,
+      toolbar,
+      overlay,
+      children,
+      onSave,
+      onExit,
+      onNew,
+      onDelete,
+    },
+    ref
+  ) {
+    const [editorSetting, setEditorSetting] = useState<EditorSetting | null>(null);
+    const [showEditorSettingsModal, setShowEditorSettingsModal] = useState(false);
+    const [showFindWidget, setShowFindWidget] = useState(false);
+    const [showReplaceInput, setShowReplaceInput] = useState(false);
+    const [findText, setFindText] = useState("");
+    const [replaceText, setReplaceText] = useState("");
+    const [isCaseSensitive, setIsCaseSensitive] = useState(false);
+    const [matchIndices, setMatchIndices] = useState<number[]>([]);
+    const [currentMatchIndex, setCurrentMatchIndex] = useState(0);
+    const [findTarget, setFindTarget] = useState<"main" | "extra">("main");
+    const [showPearlMenu, setShowPearlMenu] = useState(false);
+
+    const mainRef = useRef<HTMLTextAreaElement>(null);
+    const extraRef = useRef<HTMLTextAreaElement>(null);
+    const mainHighlightRef = useRef<HTMLDivElement>(null);
+    const extraHighlightRef = useRef<HTMLDivElement>(null);
+    const mainPearlRef = useRef<HTMLDivElement>(null);
+    const extraPearlRef = useRef<HTMLDivElement>(null);
+    const copyBuffersRef = useRef<string[]>(Array.from({ length: MAX_PAIR_SLOTS }, () => ""));
+
+    const valueRef = useRef(value);
+    const extraValueRef = useRef(extra?.value ?? "");
+    const onChangeRef = useRef(onChange);
+    const extraOnChangeRef = useRef(extra?.onChange);
+    const onSaveRef = useRef(onSave);
+    const onExitRef = useRef(onExit);
+    const onNewRef = useRef(onNew);
+    const onDeleteRef = useRef(onDelete);
+
+    valueRef.current = value;
+    extraValueRef.current = extra?.value ?? "";
+    onChangeRef.current = onChange;
+    extraOnChangeRef.current = extra?.onChange;
+    onSaveRef.current = onSave;
+    onExitRef.current = onExit;
+    onNewRef.current = onNew;
+    onDeleteRef.current = onDelete;
+
+    const fields = () =>
+      [mainRef.current, extraRef.current].filter(Boolean) as HTMLTextAreaElement[];
+
+    const isEditorField = (element: Element | null): element is HTMLTextAreaElement =>
+      element instanceof HTMLTextAreaElement &&
+      (element === mainRef.current || element === extraRef.current);
+
+    const writeField = (textarea: HTMLTextAreaElement, next: string) => {
+      if (textarea === mainRef.current) onChangeRef.current(next);
+      else if (textarea === extraRef.current) extraOnChangeRef.current?.(next);
+    };
+
+    const overlaysFor = (textarea: HTMLTextAreaElement) =>
+      textarea === extraRef.current
+        ? [extraHighlightRef.current, extraPearlRef.current]
+        : [mainHighlightRef.current, mainPearlRef.current];
+
+    const closeFind = () => {
+      setShowFindWidget(false);
+      setMatchIndices([]);
+      setCurrentMatchIndex(0);
+    };
+
+    useImperativeHandle(ref, () => ({ closeFind }), []);
+
+    useEffect(() => {
+      const migrated = migratePearlMarkers(value);
+      if (migrated !== value) onChange(migrated);
+    }, [value, onChange]);
+
+    useEffect(() => {
+      if (!extra) return;
+      const migrated = migratePearlMarkers(extra.value);
+      if (migrated !== extra.value) extra.onChange(migrated);
+    }, [extra]);
+
+    useEffect(() => {
+      if (!user) {
+        setEditorSetting(getDefaultEditorSetting());
+        return;
+      }
+
+      let cancelled = false;
+      (async () => {
+        try {
+          const direct = await getUserDocument(user.uid);
+          const siblings = await getDocs(
+            query(collection(db, "users"), where("id", "==", user.uid))
+          );
+          const documents = [
+            ...(direct?.exists() ? [direct] : []),
+            ...siblings.docs.filter((entry) => entry.id !== direct?.id),
+          ];
+          const saved = documents
+            .map((entry) => entry.data()?.editorSetting as EditorSetting | undefined)
+            .find((setting) => setting && setting.keybinds);
+          if (cancelled) return;
+          const next = mergeEditorSetting(saved ?? getDefaultEditorSetting());
+          setEditorSetting(next);
+          if (!saved) {
+            const userRef = await ensureUserDocumentAtUid(user.uid);
+            if (userRef) await updateDoc(userRef, { editorSetting: next });
+          }
+        } catch (err) {
+          console.error("Error loading editor settings:", err);
+          if (!cancelled) setEditorSetting(getDefaultEditorSetting());
+        }
+      })();
+
+      return () => {
+        cancelled = true;
+      };
+    }, [user]);
+
+    const handleSaveEditorSetting = async (setting: EditorSetting) => {
+      setEditorSetting(setting);
+      setShowEditorSettingsModal(false);
+      if (!user) return;
+      try {
+        await ensureUserDocumentAtUid(user.uid);
+        await updateDoc(userDocumentRef(user.uid), { editorSetting: setting });
+      } catch (err) {
+        console.error("Error saving editor settings:", err);
+        alert("Failed to save editor settings.");
+      }
+    };
+
+    const openFind = (isReplaceMode: boolean) => {
+      const active = document.activeElement;
+      setFindTarget(active === extraRef.current ? "extra" : "main");
+      setShowReplaceInput(isReplaceMode);
+      setShowFindWidget(true);
+    };
+
+    const findTextarea =
+      findTarget === "extra" ? extraRef.current : mainRef.current;
+
+    useEffect(() => {
+      if (!showFindWidget || !findText || !findTextarea) {
+        setMatchIndices([]);
+        setCurrentMatchIndex(0);
+        return;
+      }
+
+      const text = findTextarea.value;
+      const userCursorPos = findTextarea.selectionStart || 0;
+      const flags = isCaseSensitive ? "g" : "gi";
+      const escaped = findText.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const regex = new RegExp(escaped, flags);
+      const indices: number[] = [];
+      let match: RegExpExecArray | null;
+      while ((match = regex.exec(text)) !== null) {
+        indices.push(match.index);
+      }
+      setMatchIndices(indices);
+      if (indices.length > 0) {
+        const targetIdx = indices.findIndex((pos) => pos >= userCursorPos);
+        setCurrentMatchIndex(targetIdx === -1 ? 0 : targetIdx);
+      } else {
+        setCurrentMatchIndex(0);
+      }
+    }, [findText, value, extra?.value, isCaseSensitive, findTarget, showFindWidget, findTextarea]);
+
+    const renderHighlightedText = (text: string, isTarget: boolean) => {
+      if (!showFindWidget || !findText || !isTarget || matchIndices.length === 0) {
+        return text;
+      }
+      const elements: React.ReactNode[] = [];
+      let lastIdx = 0;
+      matchIndices.forEach((matchPos, i) => {
+        if (matchPos > lastIdx) elements.push(text.slice(lastIdx, matchPos));
+        elements.push(
+          <mark
+            key={i}
+            className={i === currentMatchIndex ? "search-active" : "search-match"}
+          >
+            {text.slice(matchPos, matchPos + findText.length)}
+          </mark>
+        );
+        lastIdx = matchPos + findText.length;
+      });
+      if (lastIdx < text.length) elements.push(text.slice(lastIdx));
+      return elements;
+    };
+
+    useEffect(() => {
+      if (!editorSetting || showEditorSettingsModal || showPearlMenu) return;
+
+      const heldKeys = new Set<string>();
+      const heldModifiers = new Set<string>();
+      const armedModifiers = new Set<string>();
+      const capturedKeys: string[] = [];
+      const doubleModifiers = new Set<string>();
+      const releasedModifiers = new Map<string, ReturnType<typeof setTimeout>>();
+      let pendingTimer: ReturnType<typeof setTimeout> | null = null;
+      let pendingPrefixKey: string | null = null;
+      let pendingEvent: KeyboardEvent | null = null;
+      let pendingAction: string | null = null;
+      let pendingSlot = 0;
+      let chordIdleTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const shortcuts = Object.entries(editorSetting.keybinds).flatMap(
+        ([actionId, bound]) =>
+          splitKeybinds(bound)
+            .map((shortcut, slot) => ({ actionId, shortcut, slot }))
+            .filter(({ shortcut }) => Boolean(shortcut) && !isModifierOnlyCombo(shortcut))
+      );
+
+      const addCapturedKey = (key: string) => {
+        const isModifier = ["Ctrl", "Ctrl²", "Shift", "Shift²", "Alt", "Meta"].includes(key);
+        if (isModifier) {
+          if (!capturedKeys.includes(key)) capturedKeys.push(key);
+          return;
+        }
+        capturedKeys.push(key);
+      };
+
+      const armPhysicalModifiers = () => {
+        MODIFIER_PAIRS.forEach(([eventKey, shortcutKey]) => {
+          if (heldModifiers.has(eventKey) && !doubleModifiers.has(`${shortcutKey}²`)) {
+            armedModifiers.add(shortcutKey);
+          }
+        });
+      };
+
+      const clearReleasedModifier = (key: string) => {
+        const timer = releasedModifiers.get(key);
+        if (timer) clearTimeout(timer);
+        releasedModifiers.delete(key);
+      };
+
+      const clearCapture = () => {
+        releasedModifiers.forEach((timer) => clearTimeout(timer));
+        releasedModifiers.clear();
+        heldKeys.clear();
+        heldModifiers.clear();
+        armedModifiers.clear();
+        capturedKeys.length = 0;
+        doubleModifiers.clear();
+        if (pendingTimer) clearTimeout(pendingTimer);
+        pendingTimer = null;
+        pendingPrefixKey = null;
+        pendingEvent = null;
+        pendingAction = null;
+        pendingSlot = 0;
+        if (chordIdleTimer) clearTimeout(chordIdleTimer);
+        chordIdleTimer = null;
+      };
+
+      const armChordIdleClear = () => {
+        if (pendingPrefixKey) return;
+        if (chordIdleTimer) clearTimeout(chordIdleTimer);
+        chordIdleTimer = setTimeout(() => {
+          if (heldKeys.size === 0 && heldModifiers.size === 0 && !pendingPrefixKey) {
+            clearCapture();
+          }
+        }, CHORD_GAP_MS);
+      };
+
+      const flushPendingKey = () => {
+        if (pendingEvent && pendingPrefixKey && isEditorField(document.activeElement)) {
+          const textarea = document.activeElement;
+          const start = textarea.selectionStart;
+          const end = textarea.selectionEnd;
+          const char = pendingEvent.key.length === 1 ? pendingEvent.key : "";
+          if (char) {
+            writeField(textarea, textarea.value.slice(0, start) + char + textarea.value.slice(end));
+            setTimeout(() => textarea.setSelectionRange(start + 1, start + 1), 0);
+          }
+        }
+        if (pendingTimer) clearTimeout(pendingTimer);
+        pendingTimer = null;
+        pendingPrefixKey = null;
+        pendingEvent = null;
+        pendingAction = null;
+        pendingSlot = 0;
+      };
+
+      const executeAction = async (boundAction: string, slot = 0) => {
+        if (readOnly && boundAction !== "usePearl") return;
+        const activeTextarea = isEditorField(document.activeElement)
+          ? document.activeElement
+          : null;
+
+        if (boundAction === "save") {
+          await onSaveRef.current?.();
+        } else if (boundAction === "exit") {
+          await onExitRef.current?.();
+        } else if (boundAction === "new") {
+          if (window.confirm("Start a new document? Unsaved changes will be lost.")) {
+            onNewRef.current?.();
+          }
+        } else if (boundAction === "delete") {
+          onDeleteRef.current?.();
+        } else if (boundAction === "find" || boundAction === "replace") {
+          openFind(boundAction === "replace");
+        } else if (boundAction === "usePearl") {
+          setShowPearlMenu(true);
+        } else if (!activeTextarea) {
+          return;
+        } else if (boundAction === "undo") {
+          document.execCommand("undo");
+        } else if (boundAction === "redo") {
+          document.execCommand("redo");
+        } else if (boundAction === "copy") {
+          const selectedText = activeTextarea.value.slice(
+            activeTextarea.selectionStart,
+            activeTextarea.selectionEnd
+          );
+          if (selectedText) {
+            copyBuffersRef.current[slot] = selectedText;
+            if (slot === 0) await navigator.clipboard.writeText(selectedText);
+          }
+        } else if (boundAction === "paste") {
+          const clipboardText =
+            copyBuffersRef.current[slot] ||
+            (slot === 0 ? await navigator.clipboard.readText() : "");
+          if (!clipboardText) return;
+          const start = activeTextarea.selectionStart;
+          const end = activeTextarea.selectionEnd;
+          writeField(
+            activeTextarea,
+            activeTextarea.value.slice(0, start) + clipboardText + activeTextarea.value.slice(end)
+          );
+          setTimeout(
+            () =>
+              activeTextarea.setSelectionRange(
+                start + clipboardText.length,
+                start + clipboardText.length
+              ),
+            0
+          );
+        } else if (boundAction === "addPearl") {
+          if (readOnly) return;
+          const placed = insertPearlMarker(
+            activeTextarea.value,
+            activeTextarea.selectionStart,
+            nextPearlId([valueRef.current, extraValueRef.current])
+          );
+          writeField(activeTextarea, placed.text);
+          setTimeout(() => {
+            activeTextarea.focus();
+            activeTextarea.setSelectionRange(
+              placed.offset + placed.marker.length,
+              placed.offset + placed.marker.length
+            );
+          }, 0);
+        } else if (boundAction === "selectAll") {
+          activeTextarea.select();
+        } else if (boundAction === "bold") {
+          wrapSelection(activeTextarea, "**", "bold text");
+        } else if (boundAction === "italic") {
+          wrapSelection(activeTextarea, "*", "italic text");
+        } else if (boundAction === "underline") {
+          wrapSelection(activeTextarea, "<u>", "underlined text");
+        } else if (boundAction === "cutLine") {
+          cutLine(activeTextarea);
+        } else if (boundAction === "nextLine") {
+          const cursorPos = activeTextarea.selectionStart;
+          const nextNewline = activeTextarea.value.indexOf("\n", cursorPos);
+          activeTextarea.setSelectionRange(
+            nextNewline === -1 ? activeTextarea.value.length : nextNewline + 1,
+            nextNewline === -1 ? activeTextarea.value.length : nextNewline + 1
+          );
+        }
+      };
+
+      const wrapSelection = (
+        textarea: HTMLTextAreaElement,
+        wrapper: string,
+        defaultText: string
+      ) => {
+        const start = textarea.selectionStart;
+        const end = textarea.selectionEnd;
+        const selected = textarea.value.slice(start, end) || defaultText;
+        const formatted = wrapper.startsWith("<")
+          ? `<${wrapper.replace(/[<>]/g, "")}>${selected}</${wrapper.replace(/[<>]/g, "")}>`
+          : `${wrapper}${selected}${wrapper}`;
+        writeField(
+          textarea,
+          textarea.value.slice(0, start) + formatted + textarea.value.slice(end)
+        );
+        setTimeout(() => {
+          textarea.focus();
+          textarea.setSelectionRange(start + wrapper.length, end + wrapper.length);
+        }, 0);
+      };
+
+      const cutLine = (textarea: HTMLTextAreaElement) => {
+        const text = textarea.value;
+        const cursorPos = textarea.selectionStart;
+        const lines = text.split("\n");
+        let currentLength = 0;
+        let targetIndex = 0;
+        for (let i = 0; i < lines.length; i++) {
+          if (cursorPos <= currentLength + lines[i].length) {
+            targetIndex = i;
+            break;
+          }
+          currentLength += lines[i].length + 1;
+        }
+        navigator.clipboard.writeText(lines[targetIndex]);
+        lines.splice(targetIndex, 1);
+        writeField(textarea, lines.join("\n"));
+      };
+
+      const waitForLongerChord = () => {
+        if (pendingTimer) clearTimeout(pendingTimer);
+        if (chordIdleTimer) {
+          clearTimeout(chordIdleTimer);
+          chordIdleTimer = null;
+        }
+        pendingTimer = setTimeout(() => {
+          const actionToRun = pendingAction;
+          const slotToRun = pendingSlot;
+          if (actionToRun) {
+            pendingTimer = null;
+            pendingPrefixKey = null;
+            pendingEvent = null;
+            pendingAction = null;
+            pendingSlot = 0;
+            clearCapture();
+            void executeAction(actionToRun, slotToRun);
+          } else {
+            flushPendingKey();
+          }
+        }, CHORD_GAP_MS);
+      };
+
+      const handleKeyDown = (event: KeyboardEvent) => {
+        if (event.repeat) return;
+        if (["Control", "Alt", "Shift", "Meta"].includes(event.key)) {
+          heldModifiers.add(event.key);
+          if (
+            (event.key === "Control" || event.key === "Shift") &&
+            releasedModifiers.has(event.key)
+          ) {
+            event.preventDefault();
+            clearReleasedModifier(event.key);
+            const doubleModifier = event.key === "Control" ? "Ctrl²" : "Shift²";
+            doubleModifiers.add(doubleModifier);
+            armedModifiers.delete(event.key === "Control" ? "Ctrl" : "Shift");
+            armedModifiers.add(doubleModifier);
+            addCapturedKey(doubleModifier);
+          } else {
+            armPhysicalModifiers();
+          }
+          return;
+        }
+        if (!isAllowedKey(event)) return;
+
+        if (pendingPrefixKey) {
+          const testCombo = `${pendingPrefixKey}+${getKeyToken(event)}`;
+          const matchedShortcut = shortcuts.find(({ shortcut }) => shortcut === testCombo);
+          const hasLongerChord = shortcuts.some(({ shortcut }) =>
+            shortcut.startsWith(`${testCombo}+`)
+          );
+          if (hasLongerChord || matchedShortcut) {
+            event.preventDefault();
+            event.stopPropagation();
+            addCapturedKey(getKeyToken(event));
+            pendingPrefixKey = testCombo;
+            pendingEvent = event;
+            pendingAction = matchedShortcut?.actionId ?? pendingAction;
+            pendingSlot = matchedShortcut?.slot ?? pendingSlot;
+            if (hasLongerChord) {
+              waitForLongerChord();
+              return;
+            }
+            pendingTimer = null;
+            pendingPrefixKey = null;
+            pendingEvent = null;
+            pendingAction = null;
+            pendingSlot = 0;
+            void executeAction(matchedShortcut!.actionId, matchedShortcut!.slot);
+            clearCapture();
+            return;
+          }
+          flushPendingKey();
+        }
+
+        armPhysicalModifiers();
+        armedModifiers.forEach((token) => addCapturedKey(token));
+        heldKeys.add(event.code);
+        addCapturedKey(getKeyToken(event));
+        const combo = capturedKeys.join("+");
+        if (isModifierOnlyCombo(combo)) return;
+
+        const exactMatch = shortcuts.find(({ shortcut }) => shortcut === combo);
+        const hasPrefixMatch = shortcuts.some(({ shortcut }) =>
+          shortcut.startsWith(`${combo}+`)
+        );
+
+        if (hasPrefixMatch) {
+          event.preventDefault();
+          event.stopPropagation();
+          pendingPrefixKey = combo;
+          pendingEvent = event;
+          pendingAction = exactMatch?.actionId ?? null;
+          pendingSlot = exactMatch?.slot ?? 0;
+          waitForLongerChord();
+          return;
+        }
+
+        if (exactMatch) {
+          event.preventDefault();
+          event.stopPropagation();
+          void executeAction(exactMatch.actionId, exactMatch.slot);
+          clearCapture();
+          return;
+        }
+
+        capturedKeys.length = 0;
+        doubleModifiers.clear();
+        armedModifiers.clear();
+      };
+
+      const handleKeyUp = (event: KeyboardEvent) => {
+        if (["Control", "Alt", "Shift", "Meta"].includes(event.key)) {
+          heldModifiers.delete(event.key);
+          if (event.key === "Control" || event.key === "Shift") {
+            const doubleModifier = event.key === "Control" ? "Ctrl²" : "Shift²";
+            if (!doubleModifiers.has(doubleModifier)) {
+              clearReleasedModifier(event.key);
+              releasedModifiers.set(
+                event.key,
+                setTimeout(() => releasedModifiers.delete(event.key), 300)
+              );
+            }
+          }
+          if (heldKeys.size === 0 && heldModifiers.size === 0) armChordIdleClear();
+          return;
+        }
+        heldKeys.delete(event.code);
+        if (heldKeys.size === 0 && heldModifiers.size === 0) armChordIdleClear();
+      };
+
+      window.addEventListener("keydown", handleKeyDown, { capture: true });
+      window.addEventListener("keyup", handleKeyUp, { capture: true });
+      return () => {
+        window.removeEventListener("keydown", handleKeyDown, { capture: true });
+        window.removeEventListener("keyup", handleKeyUp, { capture: true });
+        clearCapture();
+      };
+    }, [editorSetting, showEditorSettingsModal, showPearlMenu, readOnly]);
+
+    const renderField = (
+      compact: boolean,
+      fieldRef: React.RefObject<HTMLTextAreaElement>,
+      highlightRef: React.RefObject<HTMLDivElement>,
+      pearlRef: React.RefObject<HTMLDivElement>,
+      fieldValue: string,
+      fieldOnChange: (next: string) => void,
+      fieldPlaceholder: string,
+      isFindTarget: boolean
+    ) => (
+      <FieldWrapper $compact={compact}>
+        <HighlightOverlay ref={highlightRef} $compact={compact}>
+          {renderHighlightedText(fieldValue, isFindTarget)}
+        </HighlightOverlay>
+        <FieldBox
+          ref={fieldRef}
+          $compact={compact}
+          value={fieldValue}
+          disabled={readOnly}
+          placeholder={fieldPlaceholder}
+          onChange={(event) => fieldOnChange(event.target.value)}
+          onScroll={(event) =>
+            syncOverlays(event.currentTarget, [highlightRef.current, pearlRef.current])
+          }
+        />
+        <PearlOverlay ref={pearlRef} $compact={compact}>
+          {renderPearlText(fieldValue)}
+        </PearlOverlay>
+      </FieldWrapper>
+    );
+
+    return (
+      <EditorPage>
+        {showFindWidget && (
+          <FindReplaceWidget
+            findText={findText}
+            setFindText={setFindText}
+            replaceText={replaceText}
+            setReplaceText={setReplaceText}
+            matches={matchIndices}
+            currentIndex={currentMatchIndex}
+            onNext={() => {
+              if (matchIndices.length === 0) return;
+              setCurrentMatchIndex((currentMatchIndex + 1) % matchIndices.length);
+            }}
+            onPrev={() => {
+              if (matchIndices.length === 0) return;
+              setCurrentMatchIndex(
+                (currentMatchIndex - 1 + matchIndices.length) % matchIndices.length
+              );
+            }}
+            onReplace={() => {
+              if (matchIndices.length === 0 || !findTextarea) return;
+              const matchPos = matchIndices[currentMatchIndex];
+              writeField(
+                findTextarea,
+                findTextarea.value.slice(0, matchPos) +
+                  replaceText +
+                  findTextarea.value.slice(matchPos + findText.length)
+              );
+            }}
+            onReplaceAll={() => {
+              if (!findText || !findTextarea) return;
+              const flags = isCaseSensitive ? "g" : "gi";
+              const escaped = findText.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+              writeField(
+                findTextarea,
+                findTextarea.value.replace(new RegExp(escaped, flags), replaceText)
+              );
+            }}
+            onClose={closeFind}
+            showReplace={showReplaceInput}
+            setShowReplace={setShowReplaceInput}
+            isCaseSensitive={isCaseSensitive}
+            setIsCaseSensitive={setIsCaseSensitive}
+          />
+        )}
+
+        <ActiveBar>
+          <div>
+            Working Status:
+            <ActiveBadge>{status}</ActiveBadge>
+          </div>
+          {statusAction}
+        </ActiveBar>
+        {error}
+        {header}
+        <TitleInput
+          value={title}
+          onChange={(event) => onTitleChange(event.target.value)}
+          placeholder={titlePlaceholder}
+          disabled={titleDisabled || readOnly}
+        />
+
+        <EditorBody>
+       
+        <ContentWrapper>
+          {renderField(
+            false,
+            mainRef,
+            mainHighlightRef,
+            mainPearlRef,
+            value,
+            onChange,
+            placeholder,
+            findTarget === "main"
+          )}
+          <PreviewBox>
+            {value.split("\n").map((line, i) =>
+              line.trim() === "" ? (
+                <br key={i} />
+              ) : (
+                <ReactMarkdown
+                  key={i}
+                  remarkPlugins={[remarkMath]}
+                  rehypePlugins={[rehypeKatex]}
+                  components={{
+                    p: ({ node, ...props }) => (
+                      <p {...props} style={{ whiteSpace: "pre-wrap", margin: 0 }} />
+                    ),
+                    div: ({ node, ...props }) => (
+                      <div {...props} style={{ whiteSpace: "pre-wrap", margin: 0 }} />
+                    ),
+                    pre: ({ node, ...props }) => (
+                      <pre {...props} style={{ whiteSpace: "pre-wrap", margin: 0 }} />
+                    ),
+                    br: () => <br />,
+                  }}
+                >
+                  {stripPearlMarkers(line)}
+                </ReactMarkdown>
+              )
+            )}
+          </PreviewBox>
+        </ContentWrapper>
+
+        {extra &&
+          renderField(
+            true,
+            extraRef,
+            extraHighlightRef,
+            extraPearlRef,
+            extra.value,
+            extra.onChange,
+            extra.placeholder || "Write here...",
+            findTarget === "extra"
+          )}
+
+        <ButtonRow>
+          {toolbar}
+          <Button type="button" onClick={() => setShowEditorSettingsModal(true)}>
+            Editor Settings
+          </Button>
+        </ButtonRow>
+        {children}
+        </EditorBody>
+
+        {overlay ? <EditorOverlay>{overlay}</EditorOverlay> : null}
+
+        <PearlMenuModal
+          open={showPearlMenu}
+          entries={[
+            ...listPearlHits(value).map((hit) => ({
+              key: `main-${hit.index}-${hit.id}`,
+              field: "main" as const,
+              fieldLabel: "Editor",
+              id: hit.id,
+              index: hit.index,
+              length: hit.length,
+              snippet: pearlSnippet(value, hit.index, hit.length),
+            })),
+            ...(extra
+              ? listPearlHits(extra.value).map((hit) => ({
+                  key: `extra-${hit.index}-${hit.id}`,
+                  field: "extra" as const,
+                  fieldLabel: extra.placeholder || "Answer",
+                  id: hit.id,
+                  index: hit.index,
+                  length: hit.length,
+                  snippet: pearlSnippet(extra.value, hit.index, hit.length),
+                }))
+              : []),
+          ]}
+          onJump={(entry) => {
+            const textarea = entry.field === "extra" ? extraRef.current : mainRef.current;
+            if (!textarea) return;
+            textarea.focus();
+            const caret = entry.index + entry.length;
+            textarea.setSelectionRange(caret, caret);
+            scrollTextareaToOffset(textarea, entry.index);
+            syncOverlays(textarea, overlaysFor(textarea));
+            setShowPearlMenu(false);
+          }}
+          onDelete={(entry) => {
+            const textarea = entry.field === "extra" ? extraRef.current : mainRef.current;
+            if (!textarea) return;
+            writeField(textarea, removePearlRange(textarea.value, entry.index, entry.length));
+          }}
+          onDeleteAll={() => {
+            if (mainRef.current) writeField(mainRef.current, stripPearlMarkers(value));
+            if (extra && extraRef.current) {
+              extraOnChangeRef.current?.(stripPearlMarkers(extra.value));
+            }
+          }}
+          onClose={() => setShowPearlMenu(false)}
+          readOnly={readOnly}
+        />
+
+        <EditorSettingsModal
+          open={showEditorSettingsModal}
+          initialSetting={editorSetting}
+          onSave={handleSaveEditorSetting}
+          onDismiss={() => {
+            setEditorSetting((prev) => prev ?? getDefaultEditorSetting());
+            setShowEditorSettingsModal(false);
+          }}
+        />
+      </EditorPage>
+    );
+  }
+);
+
+export default GadtacTextEditor;
