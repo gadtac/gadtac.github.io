@@ -12,7 +12,7 @@ permissions:
 
 concurrency:
   group: github-pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -29,6 +29,12 @@ jobs:
         run: npm ci
       - name: Build site
         run: npm run build
+      - name: SPA fallback and deploy stamp
+        run: |
+          cp dist/index.html dist/404.html
+          printf '%s' "${{ github.sha }}" > dist/deploy.txt
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
