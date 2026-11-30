@@ -39,11 +39,26 @@ import GadtacTextEditor, {
   type GadtacTextEditorHandle,
 } from "./gadtac-text-editor";
 import { useCtrlPressed } from "./use-ctrl-pressed";
+import {
+  ListEditor,
+  NotebookPageBar,
+  PORTFOLIO_COLORS,
+  PORTFOLIO_LABELS,
+  SpreadsheetEditor,
+  emptyGrid,
+  newListItem,
+  type ListItem,
+  type PortfolioKind,
+} from "./portfolio-body";
 
 type Notebook = {
   id: string;
   title?: string;
   context?: string;
+  kind?: PortfolioKind;
+  pages?: string[];
+  items?: ListItem[];
+  grid?: string[][];
   owner?: string;
   authors?: string[];
 };
@@ -98,6 +113,64 @@ const AccessItem = styled.li`
   color: #fff;
 `;
 
+const MoreWrap = styled.div`
+  position: relative;
+  display: inline-flex;
+`;
+
+const MoreMenu = styled.div`
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  min-width: 220px;
+  padding: 6px;
+  background: #1e1e1e;
+  border: 1px solid #3a4a59;
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+`;
+
+const MoreItem = styled.button<{ $color: string }>`
+  display: block;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: ${({ $color }) => $color};
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+
+  &:hover {
+    background: #2a2a2a;
+  }
+`;
+
+const KindBadge = styled.span<{ $color: string }>`
+  display: inline-block;
+  margin-right: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: ${({ $color }) => $color}22;
+  color: ${({ $color }) => $color};
+  font-size: 12px;
+  font-weight: 700;
+`;
+
+function asKind(value: unknown): PortfolioKind {
+  return value === "list" || value === "spreadsheet" ? value : "notebook";
+}
+
+function serializeList(items: ListItem[]) {
+  return items.map((item) => `${item.checked ? "[x] " : ""}${item.text}`).join("\n");
+}
+
+function serializeGrid(grid: string[][]) {
+  return grid.map((row) => row.join("\t")).join("\n");
+}
+
 function notebookOwnerId(data: { owner?: unknown; authors?: unknown }) {
   if (typeof data.owner === "string" && data.owner) return data.owner;
   if (Array.isArray(data.authors) && typeof data.authors[0] === "string") return data.authors[0];
@@ -142,9 +215,15 @@ export default function Notes() {
   const [title, setTitle] = useState("");
   usePageTitle(title);
   const [input, setInput] = useState("");
+  const [kind, setKind] = useState<PortfolioKind>("notebook");
+  const [pages, setPages] = useState<string[]>([""]);
+  const [pageIndex, setPageIndex] = useState(0);
+  const [items, setItems] = useState<ListItem[]>([]);
+  const [grid, setGrid] = useState<string[][]>(() => emptyGrid());
   const [currentProjectId, setCurrentProjectId] = useState<string | null>(null);
   const [notebooks, setNotebooks] = useState<Notebook[]>([]);
   const [showList, setShowList] = useState(false);
+  const [showCreateMenu, setShowCreateMenu] = useState(false);
   const [showAccess, setShowAccess] = useState(false);
   const [editors, setEditors] = useState<SharedEditor[]>([]);
   const [inviteNickname, setInviteNickname] = useState("");
@@ -187,8 +266,6 @@ export default function Notes() {
         setAccessDenied(false);
         setIsOwner(false);
         setError(null);
-        setTitle("");
-        setInput("");
         setCurrentProjectId(null);
         setEditors([]);
         setShowAccess(false);
@@ -239,8 +316,7 @@ export default function Notes() {
         setIsOwner(owned);
         setReadonly(false);
         setError(null);
-        setTitle(notebook.title || "");
-        setInput(notebook.context || "");
+        applyDocument(notebook);
         setCurrentProjectId(projectId);
         editorRef.current?.closeFind();
         if (owned) void loadEditors(projectId);
@@ -285,19 +361,118 @@ export default function Notes() {
     void fetchUserNotebooks();
   }, [user]);
 
-  const resetToNewNote = () => {
+  const resetDraft = (nextKind: PortfolioKind) => {
+    setKind(nextKind);
     setTitle("");
     setInput("");
+    setPages([""]);
+    setPageIndex(0);
+    setItems([]);
+    setGrid(emptyGrid());
+  };
+
+  const applyDocument = (notebook: {
+    title?: unknown;
+    kind?: unknown;
+    context?: unknown;
+    pages?: unknown;
+    items?: unknown;
+    grid?: unknown;
+  }) => {
+    const nextKind = asKind(notebook.kind);
+    setKind(nextKind);
+    setTitle(typeof notebook.title === "string" ? notebook.title : "");
+    if (nextKind === "list") {
+      const raw = Array.isArray(notebook.items) ? notebook.items : [];
+      setItems(
+        raw.map((entry) => {
+          const data = entry as Partial<ListItem>;
+          return {
+            id: typeof data.id === "string" ? data.id : newListItem().id,
+            text: typeof data.text === "string" ? data.text : "",
+            checked: Boolean(data.checked),
+          };
+        })
+      );
+      setPages([""]);
+      setPageIndex(0);
+      setInput("");
+      setGrid(emptyGrid());
+      return;
+    }
+    if (nextKind === "spreadsheet") {
+      const raw = Array.isArray(notebook.grid) ? notebook.grid : emptyGrid();
+      setGrid(
+        raw.map((row) =>
+          Array.isArray(row) ? row.map((cell) => (typeof cell === "string" ? cell : "")) : []
+        )
+      );
+      setPages([""]);
+      setPageIndex(0);
+      setInput("");
+      setItems([]);
+      return;
+    }
+    const loadedPages = Array.isArray(notebook.pages)
+      ? notebook.pages.filter((page): page is string => typeof page === "string")
+      : typeof notebook.context === "string" && notebook.context
+        ? [notebook.context]
+        : [""];
+    setPages(loadedPages.length > 0 ? loadedPages : [""]);
+    setPageIndex(0);
+    setInput(loadedPages[0] || "");
+    setItems([]);
+    setGrid(emptyGrid());
+  };
+
+  const flushNotebookPages = () => {
+    const next = [...pages];
+    next[pageIndex] = input;
+    return next;
+  };
+
+  const resetToNewNote = (nextKind: PortfolioKind = "notebook") => {
+    resetDraft(nextKind);
     setCurrentProjectId(null);
     setError(null);
     setShowList(false);
     setShowAccess(false);
+    setShowCreateMenu(false);
     setReadonly(false);
     setAccessDenied(false);
     setIsOwner(false);
     setEditors([]);
     editorRef.current?.closeFind();
     navigate("/notes");
+  };
+
+  const payloadForSave = () => {
+    if (kind === "list") {
+      return {
+        kind,
+        items,
+        pages: [],
+        grid: [],
+        context: serializeList(items),
+      };
+    }
+    if (kind === "spreadsheet") {
+      return {
+        kind,
+        grid,
+        pages: [],
+        items: [],
+        context: serializeGrid(grid),
+      };
+    }
+    const nextPages = flushNotebookPages();
+    return {
+      kind: "notebook" as const,
+      pages: nextPages,
+      items: [],
+      grid: [],
+      context: nextPages[0] || "",
+    };
   };
 
   const handleSave = async (): Promise<boolean> => {
@@ -310,24 +485,26 @@ export default function Notes() {
       setError("Title cannot be empty.");
       return false;
     }
-    if (!input.trim()) {
+    if (kind === "notebook" && !flushNotebookPages().some((page) => page.trim())) {
       setError("Note content cannot be empty.");
       return false;
     }
 
     try {
       setSaving(true);
+      const payload = payloadForSave();
+      if (kind === "notebook") setPages(payload.pages);
       if (currentProjectId) {
         await updateDoc(doc(db, "notebooks", currentProjectId), {
           title,
-          context: input,
+          ...payload,
           updatedAt: new Date().toISOString(),
         });
       } else {
         const newNotebookRef = doc(collection(db, "notebooks"));
         await setDoc(newNotebookRef, {
           title,
-          context: input,
+          ...payload,
           authors: [user.uid],
           owner: user.uid,
           timestamp: new Date().toISOString(),
@@ -355,17 +532,19 @@ export default function Notes() {
       setError("Title cannot be empty.");
       return false;
     }
-    if (!input.trim()) {
+    if (kind === "notebook" && !flushNotebookPages().some((page) => page.trim())) {
       setError("Note content cannot be empty.");
       return false;
     }
 
     try {
       setSaving(true);
+      const payload = payloadForSave();
+      if (kind === "notebook") setPages(payload.pages);
       const newNotebookRef = doc(collection(db, "notebooks"));
       await setDoc(newNotebookRef, {
         title,
-        context: input,
+        ...payload,
         authors: [user.uid],
         owner: user.uid,
         timestamp: new Date().toISOString(),
@@ -492,19 +671,20 @@ export default function Notes() {
       <GadtacTextEditor
         ref={editorRef}
         user={user}
+        accent={PORTFOLIO_COLORS[kind]}
         status={
           currentProjectId
-            ? `${readonly ? "Viewing" : "Editing"} "${title.trim() || currentProjectId}"`
-            : "New Unsaved Note"
+            ? `${readonly ? "Viewing" : "Editing"} ${PORTFOLIO_LABELS[kind].toLowerCase()} "${title.trim() || currentProjectId}"`
+            : `New unsaved ${PORTFOLIO_LABELS[kind].toLowerCase()}`
         }
         statusAction={
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
             {user && (
               <Button
                 style={{ padding: "4px 10px", fontSize: "13px" }}
                 onClick={() => setShowList((open) => !open)}
               >
-                {showList ? "Hide My Notes" : "View My Notes"}
+                {showList ? "Hide my portfolio" : "View my portfolio"}
               </Button>
             )}
             {currentProjectId && isOwner ? (
@@ -518,10 +698,46 @@ export default function Notes() {
                 {showAccess ? "Hide access" : "Manage access"}
               </Button>
             ) : null}
-            {currentProjectId && !readonly ? (
-              <Button style={{ padding: "4px 10px", fontSize: "13px" }} onClick={resetToNewNote}>
-                Start New Note
-              </Button>
+            {!readonly ? (
+              <>
+                <Button
+                  style={{
+                    padding: "4px 10px",
+                    fontSize: "13px",
+                    backgroundColor: PORTFOLIO_COLORS.notebook,
+                  }}
+                  onClick={() => resetToNewNote("notebook")}
+                >
+                  Create a new notebook
+                </Button>
+                <MoreWrap>
+                  <Button
+                    style={{ padding: "4px 10px", fontSize: "13px" }}
+                    onClick={() => setShowCreateMenu((open) => !open)}
+                    aria-label="More create options"
+                  >
+                    [...]
+                  </Button>
+                  {showCreateMenu ? (
+                    <MoreMenu>
+                      <MoreItem
+                        type="button"
+                        $color={PORTFOLIO_COLORS.list}
+                        onClick={() => resetToNewNote("list")}
+                      >
+                        Create a new list
+                      </MoreItem>
+                      <MoreItem
+                        type="button"
+                        $color={PORTFOLIO_COLORS.spreadsheet}
+                        onClick={() => resetToNewNote("spreadsheet")}
+                      >
+                        Create a new spreadsheet
+                      </MoreItem>
+                    </MoreMenu>
+                  ) : null}
+                </MoreWrap>
+              </>
             ) : null}
           </div>
         }
@@ -531,7 +747,7 @@ export default function Notes() {
           setTitle(next);
           setError(null);
         }}
-        titlePlaceholder="Enter notebook title..."
+        titlePlaceholder={`Enter ${PORTFOLIO_LABELS[kind].toLowerCase()} title...`}
         titleDisabled={readonly}
         value={input}
         onChange={(next) => {
@@ -540,6 +756,51 @@ export default function Notes() {
         }}
         placeholder="Write your notes here..."
         readOnly={readonly}
+        header={
+          kind === "notebook" ? (
+            <NotebookPageBar
+              pageIndex={pageIndex}
+              pageCount={pages.length}
+              readOnly={readonly}
+              onPrev={() => {
+                if (pageIndex <= 0) return;
+                const next = flushNotebookPages();
+                setPages(next);
+                setPageIndex(pageIndex - 1);
+                setInput(next[pageIndex - 1] || "");
+              }}
+              onNext={() => {
+                if (pageIndex >= pages.length - 1) return;
+                const next = flushNotebookPages();
+                setPages(next);
+                setPageIndex(pageIndex + 1);
+                setInput(next[pageIndex + 1] || "");
+              }}
+              onAdd={() => {
+                const next = flushNotebookPages();
+                next.splice(pageIndex + 1, 0, "");
+                setPages(next);
+                setPageIndex(pageIndex + 1);
+                setInput("");
+              }}
+              onDelete={() => {
+                if (pages.length <= 1) return;
+                const next = flushNotebookPages().filter((_, index) => index !== pageIndex);
+                const nextIndex = Math.min(pageIndex, next.length - 1);
+                setPages(next);
+                setPageIndex(nextIndex);
+                setInput(next[nextIndex] || "");
+              }}
+            />
+          ) : null
+        }
+        editorBody={
+          kind === "list" ? (
+            <ListEditor items={items} readOnly={readonly} onChange={setItems} />
+          ) : kind === "spreadsheet" ? (
+            <SpreadsheetEditor grid={grid} readOnly={readonly} onChange={setGrid} />
+          ) : undefined
+        }
         onSave={async () => {
           const success = await handleSave();
           if (success) alert("Notebook saved successfully!");
@@ -557,21 +818,20 @@ export default function Notes() {
           showList ? (
             <>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
-                <strong style={{ color: "#fff", fontSize: 18 }}>My Notes</strong>
+                <strong style={{ color: "#fff", fontSize: 18 }}>My portfolio</strong>
                 <Button type="button" onClick={() => setShowList(false)}>
-                  Hide My Notes
+                  Hide my portfolio
                 </Button>
               </div>
               <ProjectList>
                 {notebooks.length === 0 ? (
-                  <ProjectListItem>No saved notes found.</ProjectListItem>
+                  <ProjectListItem>No saved items found.</ProjectListItem>
                 ) : (
                   notebooks.map((notebook) => (
                     <ProjectListItem key={notebook.id}>
                       <ProjectTitleClickable
                         onClick={() => {
-                          setTitle(notebook.title || "");
-                          setInput(notebook.context || "");
+                          applyDocument(notebook);
                           setCurrentProjectId(notebook.id);
                           setReadonly(false);
                           setAccessDenied(false);
@@ -582,6 +842,9 @@ export default function Notes() {
                           navigate(`/notes/${notebook.id}`);
                         }}
                       >
+                        <KindBadge $color={PORTFOLIO_COLORS[asKind(notebook.kind)]}>
+                          {PORTFOLIO_LABELS[asKind(notebook.kind)]}
+                        </KindBadge>
                         {notebook.title || "(Untitled)"}
                       </ProjectTitleClickable>
                       <DeleteIconButton
@@ -657,7 +920,11 @@ export default function Notes() {
                 }}
                 disabled={saving}
               >
-                {saving ? "Saving..." : currentProjectId ? "Update Notebook" : "Save Notebook"}
+                {saving
+                  ? "Saving..."
+                  : currentProjectId
+                    ? `Update ${PORTFOLIO_LABELS[kind].toLowerCase()}`
+                    : `Save ${PORTFOLIO_LABELS[kind].toLowerCase()}`}
               </Button>
             )}
             {user && !readonly && (
@@ -702,7 +969,7 @@ export default function Notes() {
             )}
             {currentProjectId && isOwner && (
               <Button danger onClick={() => void deleteNotebookById(currentProjectId)}>
-                Delete Note
+                {`Delete ${PORTFOLIO_LABELS[kind].toLowerCase()}`}
               </Button>
             )}
           </>

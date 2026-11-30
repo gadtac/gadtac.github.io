@@ -131,6 +131,8 @@ export default function CreateAccount() {
 
   return (
     <Wrapper>
+      <Title style={{ margin: "0 0 48px" }}>{t("auth.login")}</Title>
+
       {/* Animated Title */}
       <div className="typewriter-container">
         <h1 className="typewriter">
@@ -142,7 +144,6 @@ export default function CreateAccount() {
       </div>
 
       {/* Login Form */}
-      <Title>{t("auth.login")}</Title>
       <Form onSubmit={handleSubmit}>
         <Input
           onChange={handleChange}

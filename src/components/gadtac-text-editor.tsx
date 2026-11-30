@@ -89,7 +89,7 @@ const EditorBody = styled.div`
   overflow-y: auto;
 `;
 
-export const ActiveBar = styled.div`
+export const ActiveBar = styled.div<{ $accent?: string }>`
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -97,10 +97,10 @@ export const ActiveBar = styled.div`
   background-color: #1e1e1e;
   padding: 8px 16px;
   border-radius: 8px;
-  color: #1d9bf0;
+  color: ${({ $accent }) => $accent || "#1d9bf0"};
   font-weight: bold;
   font-size: 15px;
-  border: 1px solid #1d9bf0;
+  border: 1px solid ${({ $accent }) => $accent || "#1d9bf0"};
   gap: 12px;
 `;
 
@@ -549,6 +549,8 @@ type GadtacTextEditorProps = {
   readOnly?: boolean;
   toolbar?: React.ReactNode;
   overlay?: React.ReactNode;
+  editorBody?: React.ReactNode;
+  accent?: string;
   children?: React.ReactNode;
   onSave?: () => Promise<boolean | void> | boolean | void;
   onSaveAs?: () => Promise<boolean | void> | boolean | void;
@@ -576,6 +578,8 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
       readOnly = false,
       toolbar,
       overlay,
+      editorBody,
+      accent,
       children,
       onSave,
       onSaveAs,
@@ -1260,7 +1264,7 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
           />
         )}
 
-        <ActiveBar>
+        <ActiveBar $accent={accent}>
           <div>
             {readOnly ? "Viewing Status:" : "Working Status:"}
             <ActiveBadge>{status}</ActiveBadge>
@@ -1277,50 +1281,53 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
         />
 
         <EditorBody>
-        {!readOnly && <MarkdownToolbar onApply={applyMarkdownPatch} />}
-        <ContentWrapper>
-          {renderField(
-            false,
-            mainRef,
-            mainHighlightRef,
-            mainPearlRef,
-            value,
-            onChange,
-            placeholder,
-            findTarget === "main"
-          )}
-          <PreviewBox>
-            <ReactMarkdown
-              remarkPlugins={[remarkGfm, remarkBreaks, remarkMath]}
-              rehypePlugins={[
-                rehypeRaw,
-                [rehypeSanitize, previewSanitizeSchema],
-                rehypeKatex,
-              ]}
-              components={{
-                table: ({ children }) => (
-                  <div className="md-table-wrap">
-                    <table>{children}</table>
-                  </div>
-                ),
-              }}
-            >
-              {preparePreviewMarkdown(stripPearlMarkers(value)) || " "}
-            </ReactMarkdown>
-          </PreviewBox>
-        </ContentWrapper>
-
-        {extra &&
-          renderField(
-            true,
-            extraRef,
-            extraHighlightRef,
-            extraPearlRef,
-            extra.value,
-            extra.onChange,
-            extra.placeholder || "Write here...",
-            findTarget === "extra"
-          )}
+        {editorBody ?? (
+          <>
+            {!readOnly && <MarkdownToolbar onApply={applyMarkdownPatch} />}
+            <ContentWrapper>
+              {renderField(
+                false,
+                mainRef,
+                mainHighlightRef,
+                mainPearlRef,
+                value,
+                onChange,
+                placeholder,
+                findTarget === "main"
+              )}
+              <PreviewBox>
+                <ReactMarkdown
+                  remarkPlugins={[remarkGfm, remarkBreaks, remarkMath]}
+                  rehypePlugins={[
+                    rehypeRaw,
+                    [rehypeSanitize, previewSanitizeSchema],
+                    rehypeKatex,
+                  ]}
+                  components={{
+                    table: ({ children }) => (
+                      <div className="md-table-wrap">
+                        <table>{children}</table>
+                      </div>
+                    ),
+                  }}
+                >
+                  {preparePreviewMarkdown(stripPearlMarkers(value)) || " "}
+                </ReactMarkdown>
+              </PreviewBox>
+            </ContentWrapper>
+            {extra &&
+              renderField(
+                true,
+                extraRef,
+                extraHighlightRef,
+                extraPearlRef,
+                extra.value,
+                extra.onChange,
+                extra.placeholder || "Write here...",
+                findTarget === "extra"
+              )}
+          </>
+        )}
 
         <ButtonRow>
           {toolbar}

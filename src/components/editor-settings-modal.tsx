@@ -88,7 +88,6 @@ export const PAIR_COLORS = [
 const KEY_TOKEN_COLORS: Record<string, string> = {
   O: "#b45309",
   "0": "#0369a1",
-  Q: "#a21caf",
 };
 
 export const PEARL_COLORS = [
@@ -841,7 +840,10 @@ export default function EditorSettingsModal({
     [...shortcutActions].filter(([, actionIds]) => actionIds.length > 1).map(([combo]) => combo)
   );
 
-  const renderUnpairedRow = (action: { id: string; label: string }) => {
+  const renderUnpairedRow = (
+    action: { id: string; label: string },
+    options?: { colorKeys?: boolean }
+  ) => {
     const list = splitKeybinds(keybinds[action.id]).filter(Boolean);
     const isRecordingThisAction = recording?.actionId === action.id;
     const isClearAllRecording = isRecordingThisAction && recording.mode === "clearAll";
@@ -889,7 +891,9 @@ export default function EditorSettingsModal({
                           <Kbd
                             key={keyIndex}
                             $hasConflict={conflictingShortcuts.has(alt)}
-                            $keyColor={KEY_TOKEN_COLORS[key]}
+                            $keyColor={
+                              options?.colorKeys === false ? undefined : KEY_TOKEN_COLORS[key]
+                            }
                           >
                             {key}
                           </Kbd>
@@ -1081,7 +1085,7 @@ export default function EditorSettingsModal({
             These two shortcuts are not paired.
           </PairHint>
           {EDITOR_ACTIONS.filter((action) => PEARL_ACTION_IDS.has(action.id)).map((action) =>
-            renderUnpairedRow(action)
+            renderUnpairedRow(action, { colorKeys: false })
           )}
         </PairSection>
 

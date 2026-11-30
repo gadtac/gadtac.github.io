@@ -368,14 +368,22 @@ service cloud.firestore {
         && request.resource.data.authors[0] == request.auth.uid
         && request.resource.data.owner == request.auth.uid
         && request.resource.data.title is string
-        && request.resource.data.context is string;
+        && request.resource.data.context is string
+        && (
+          !("kind" in request.resource.data)
+          || request.resource.data.kind in ["notebook", "list", "spreadsheet"]
+        );
 
       allow update: if signedIn()
         && (isNotebookOwner() || isAdmin() || isNotebookEditor())
         && request.resource.data.authors == resource.data.authors
         && request.resource.data.owner == resource.data.owner
         && request.resource.data.title is string
-        && request.resource.data.context is string;
+        && request.resource.data.context is string
+        && (
+          !("kind" in request.resource.data)
+          || request.resource.data.kind in ["notebook", "list", "spreadsheet"]
+        );
 
       allow delete: if signedIn()
         && (isNotebookOwner() || isAdmin());
