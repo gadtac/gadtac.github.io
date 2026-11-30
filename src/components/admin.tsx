@@ -260,8 +260,11 @@ export default function Admin() {
           {isAdmin && (
             <>
               <ContentList>
+                <ContentLink to="/create-contest">
+                  <strong>Host a contest</strong> — type every problem by hand and set scoring.
+                </ContentLink>
                 <ContentLink to="/admin/contests">
-                  <strong>Host a contest</strong> — create a contest and assign its problems.
+                  <strong>Legacy contest host</strong> — assign existing local problems.
                 </ContentLink>
               </ContentList>
               <div style={{ height: 24 }} />

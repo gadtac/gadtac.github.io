@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import styled from "styled-components";
 import ReactMarkdown from "react-markdown";
 import remarkMath from "remark-math";
@@ -8,7 +8,13 @@ import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 import { getAuth, onAuthStateChanged } from "firebase/auth";
 import { db } from "../firebase";
-import { doc, getDoc, updateDoc, arrayUnion } from "firebase/firestore";
+import { deleteDoc, doc, getDoc, updateDoc, arrayUnion } from "firebase/firestore";
+import {
+  contestTimeLeftMs,
+  delayedResultForUser,
+  problemIsInstant,
+  scoreDeltaForAttempt,
+} from "../game/contest-spec";
 import SideMenu from "./sidemenu";
 import { stripPearlMarkers } from "./editor-settings-modal";
 import { useLanguage } from "../language";
@@ -23,6 +29,27 @@ import {
 
 const answerTypes = ["str", "dig3", "dig5", "dig7", "latex"] as const;
 type AnswerType = (typeof answerTypes)[number];
+
+const CourseReturnBar = styled(Link)`
+  position: sticky;
+  top: 72px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  margin: 72px auto -60px;
+  padding: 8px 12px;
+  color: #dce8f3;
+  background: #18212a;
+  border: 1px solid #394a59;
+  border-radius: 8px;
+  text-decoration: none;
+  font-size: 14px;
+
+  &:hover {
+    color: #fff;
+    border-color: #78a6ce;
+  }
+`;
 
 const CenteredWrapper = styled.div`
   display: flex;
@@ -86,6 +113,29 @@ const ProblemTag = styled.span`
   border: 1px solid #43576b;
   border-radius: 999px;
   font-size: 0.85rem;
+`;
+
+const OwnerActions = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin: 0 0 16px;
+`;
+
+const DeleteButton = styled.button`
+  display: inline-block;
+  padding: 8px 14px;
+  border: 0;
+  border-radius: 999px;
+  background: #7a1f1f;
+  color: #fff;
+  font-weight: 700;
+  cursor: pointer;
+
+  &:hover {
+    background: #9b2c2c;
+  }
 `;
 
 const AnswerInputContainer = styled.div`
@@ -212,6 +262,7 @@ interface ProblemData {
   latexVariables?: string[];
   latexConstants?: Record<string, number>;
   latexTolerance?: number;
+  ownerId?: string;
 }
 
 interface ScorePenaltyBoxProps {
@@ -262,7 +313,11 @@ function isAnswerCorrect(
 
 export default function ViewProblem() {
   const { problemID } = useParams();
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { t } = useLanguage();
+  const courseId = searchParams.get("course");
+  const courseStep = searchParams.get("step");
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [isRegistered, setIsRegistered] = useState(false);
@@ -455,22 +510,40 @@ export default function ViewProblem() {
       }
 
       if (isRegistered) {
-        if (isAlreadySolved) {
-          alert("✅ Correct! (Already solved)");
-          return;
-        }
-
         const contestRef = doc(db, "contests", contest);
         const contestSnap = await getDoc(contestRef);
 
         if (!contestSnap.exists()) return;
 
         const contestData = contestSnap.data();
-        let scoreDelta = 0;
+        if (contestTimeLeftMs(contestData, userID) <= 0) {
+          alert("Contest time is over.");
+          return;
+        }
+        const instant = problemIsInstant(contestData, currentData);
+        const scoreDelta = scoreDeltaForAttempt(contestData, currentData, isCorrect);
+
+        if (!instant) {
+          if (delayedResultForUser(currentData, userID)) {
+            alert("Already submitted.");
+            return;
+          }
+          await updateDoc(problemRef, {
+            numSubmissions: (currentData.numSubmissions || 0) + 1,
+            [`delayedResults.${userID}`]: { correct: isCorrect, delta: scoreDelta },
+          });
+          setNumSubmissions((prev) => prev + 1);
+          alert("Submitted.");
+          setUserAnswer("");
+          return;
+        }
+
+        if (isAlreadySolved) {
+          alert("✅ Correct! (Already solved)");
+          return;
+        }
 
         if (isCorrect) {
-          scoreDelta = problemScore;
-
           await updateDoc(problemRef, {
             solvers: arrayUnion(userID),
             numSolvers: (currentData.numSolvers || 0) + 1,
@@ -480,8 +553,6 @@ export default function ViewProblem() {
           setNumSolvers((prev) => prev + 1);
           setHasSolved(true);
         } else {
-          scoreDelta = -problemPenalty;
-
           await updateDoc(problemRef, {
             numSubmissions: (currentData.numSubmissions || 0) + 1,
           });
@@ -592,6 +663,13 @@ export default function ViewProblem() {
       style={{ backgroundColor: contest && hasSolved ? "#0d241f" : undefined }}
     >
       <SideMenu />
+      {courseId ? (
+        <CourseReturnBar
+          to={`/courses/${encodeURIComponent(courseId)}${courseStep != null ? `?step=${encodeURIComponent(courseStep)}` : ""}`}
+        >
+          ← {t("courses.back")}
+        </CourseReturnBar>
+      ) : null}
       {problemData?.contest && (
         <ScorePenaltyBox hasSolved={hasSolved}>
           <p>🏆 Score: {problemScore}</p>
@@ -620,6 +698,29 @@ export default function ViewProblem() {
             <ProblemTag key={tag}>{tag}</ProblemTag>
           ))}
         </ProblemTags>
+      )}
+      {userID && problemData?.ownerId === userID && (
+        <OwnerActions>
+          <DeleteButton
+            type="button"
+            onClick={() => {
+              if (!problemID) return;
+              if (problemData.contest) {
+                alert("Contest problems cannot be deleted.");
+                return;
+              }
+              if (!window.confirm(t("problems.deleteConfirm"))) return;
+              void deleteDoc(doc(db, "localProblems", problemID))
+                .then(() => navigate("/create-local-problem"))
+                .catch((deleteError) => {
+                  console.error(deleteError);
+                  alert(deleteError instanceof Error ? deleteError.message : "Could not delete the problem.");
+                });
+            }}
+          >
+            {t("problems.delete")}
+          </DeleteButton>
+        </OwnerActions>
       )}
 
       <ProblemContent>

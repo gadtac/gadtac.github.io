@@ -15,6 +15,8 @@ const Title = styled.h1`
   font-size: clamp(28px, 4vw, 40px);
   font-weight: 750;
   letter-spacing: -0.03em;
+  text-decoration: underline;
+  text-underline-offset: 6px;
 `;
 
 const Updated = styled.p`

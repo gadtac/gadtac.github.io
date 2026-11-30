@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
-import { useParams, useNavigate } from "react-router-dom";
+import { useParams, useNavigate, useSearchParams } from "react-router-dom";
+import styled from "styled-components";
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   updateDoc,
@@ -14,14 +16,29 @@ import { getAuth, User } from "firebase/auth";
 import { db } from "../firebase";
 import SideMenu from "./sidemenu";
 import { usePageTitle } from "../page-title";
+import {
+  claimEditAccess,
+  copyText,
+  getOrCreateEditToken,
+  grantEditorAccess,
+  hasEditAccess,
+  listEditors,
+  revokeEditorAccess,
+  type SharedEditor,
+} from "../game/edit-share";
+import { findUserDocByIdentifier, userUidFromDoc } from "../game/find-user";
+import { getUserDocument } from "../user-document";
 import GadtacTextEditor, {
   Button,
+  DeleteIconButton,
+  EditorPage,
   ErrorMessage,
   ProjectList,
   ProjectListItem,
   ProjectTitleClickable,
   type GadtacTextEditorHandle,
 } from "./gadtac-text-editor";
+import { useCtrlPressed } from "./use-ctrl-pressed";
 
 type Notebook = {
   id: string;
@@ -31,23 +48,108 @@ type Notebook = {
   authors?: string[];
 };
 
+const AccessCard = styled.div`
+  max-width: 640px;
+  margin: 24px auto;
+  padding: 28px 24px;
+  background: #1e1e1e;
+  border: 1px solid #394a59;
+  border-radius: 12px;
+  color: #e8edf2;
+  line-height: 1.6;
+`;
+
+const AccessTitle = styled.h2`
+  margin: 0 0 12px;
+  color: #fff;
+  font-size: 22px;
+`;
+
+const AccessRow = styled.div`
+  display: flex;
+  gap: 8px;
+  margin: 12px 0 16px;
+`;
+
+const AccessInput = styled.input`
+  flex: 1;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid #3a3a3a;
+  border-radius: 8px;
+  background: #141414;
+  color: #fff;
+  font: inherit;
+`;
+
+const AccessList = styled.ul`
+  list-style: none;
+  margin: 0;
+  padding: 0;
+`;
+
+const AccessItem = styled.li`
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid #333;
+  color: #fff;
+`;
+
+function notebookOwnerId(data: { owner?: unknown; authors?: unknown }) {
+  if (typeof data.owner === "string" && data.owner) return data.owner;
+  if (Array.isArray(data.authors) && typeof data.authors[0] === "string") return data.authors[0];
+  return "";
+}
+
+function isPermissionDenied(error: unknown) {
+  const code =
+    typeof error === "object" && error && "code" in error
+      ? String((error as { code: unknown }).code)
+      : "";
+  const message = error instanceof Error ? error.message : String(error);
+  return code === "permission-denied" || /permission/i.test(message);
+}
+
+async function editorLabel(uid: string, storedNickname: string) {
+  if (storedNickname.trim()) return storedNickname.trim();
+  try {
+    const snapshot = await getUserDocument(uid);
+    const nickname = snapshot?.data()?.nickname;
+    if (typeof nickname === "string" && nickname.trim()) return nickname.trim();
+  } catch {
+    // keep uid fallback
+  }
+  return uid.slice(0, 8);
+}
+
 export default function Notes() {
   const auth = getAuth();
   const navigate = useNavigate();
   const { projectId } = useParams<{ projectId: string }>();
+  const [searchParams] = useSearchParams();
   const editorRef = useRef<GadtacTextEditorHandle>(null);
 
   const [user, setUser] = useState<User | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [readonly, setReadonly] = useState(false);
-  const [isCtrlPressed, setIsCtrlPressed] = useState(false);
+  const [accessDenied, setAccessDenied] = useState(false);
+  const [isOwner, setIsOwner] = useState(false);
+  const isCtrlPressed = useCtrlPressed();
   const [title, setTitle] = useState("");
   usePageTitle(title);
   const [input, setInput] = useState("");
   const [currentProjectId, setCurrentProjectId] = useState<string | null>(null);
   const [notebooks, setNotebooks] = useState<Notebook[]>([]);
   const [showList, setShowList] = useState(false);
+  const [showAccess, setShowAccess] = useState(false);
+  const [editors, setEditors] = useState<SharedEditor[]>([]);
+  const [inviteNickname, setInviteNickname] = useState("");
+  const [accessBusy, setAccessBusy] = useState(false);
+  const [accessError, setAccessError] = useState<string | null>(null);
 
   useEffect(() => {
     const unsubscribe = auth.onAuthStateChanged((nextUser) => {
@@ -57,71 +159,124 @@ export default function Notes() {
       }
       setUser(nextUser);
     });
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Control") setIsCtrlPressed(true);
-    };
-    const onKeyUp = (event: KeyboardEvent) => {
-      if (event.key === "Control") setIsCtrlPressed(false);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("keyup", onKeyUp);
     return () => {
       unsubscribe();
-      window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("keyup", onKeyUp);
     };
   }, [auth, navigate]);
+
+  const loadEditors = async (notebookId: string) => {
+    try {
+      const listed = await listEditors("notebooks", notebookId);
+      const labeled = await Promise.all(
+        listed.map(async (entry) => ({
+          uid: entry.uid,
+          nickname: await editorLabel(entry.uid, entry.nickname),
+        }))
+      );
+      setEditors(labeled);
+    } catch {
+      setEditors([]);
+    }
+  };
 
   useEffect(() => {
     const fetchNotebook = async () => {
       if (!user) return;
       if (!projectId) {
         setReadonly(false);
+        setAccessDenied(false);
+        setIsOwner(false);
         setError(null);
         setTitle("");
         setInput("");
         setCurrentProjectId(null);
+        setEditors([]);
+        setShowAccess(false);
         return;
       }
 
       try {
+        const editToken = searchParams.get("edit");
+        if (editToken) {
+          try {
+            await claimEditAccess("notebooks", projectId, user.uid, editToken);
+          } catch (claimError) {
+            console.error(claimError);
+          }
+        }
+
         const notebookSnap = await getDoc(doc(db, "notebooks", projectId));
         if (!notebookSnap.exists()) {
+          setAccessDenied(false);
           setError("Notebook not found");
           setTitle("");
           setInput("");
-          setCurrentProjectId(null);
+          setCurrentProjectId(projectId);
           setReadonly(true);
+          setIsOwner(false);
           return;
         }
 
         const notebook = notebookSnap.data();
-        const isOwner = notebook.owner === user.uid;
+        const ownerId = notebookOwnerId(notebook);
+        const owned = ownerId === user.uid;
         const isAuthor = Array.isArray(notebook.authors) && notebook.authors.includes(user.uid);
-        setReadonly(!(isOwner || isAuthor));
+        const invited = await hasEditAccess("notebooks", projectId, user.uid);
+        const canWrite = owned || isAuthor || invited;
+        if (!canWrite) {
+          setAccessDenied(true);
+          setError(null);
+          setTitle("");
+          setInput("");
+          setCurrentProjectId(projectId);
+          setReadonly(true);
+          setIsOwner(false);
+          setShowAccess(false);
+          return;
+        }
+
+        setAccessDenied(false);
+        setIsOwner(owned);
+        setReadonly(false);
         setError(null);
         setTitle(notebook.title || "");
         setInput(notebook.context || "");
         setCurrentProjectId(projectId);
         editorRef.current?.closeFind();
+        if (owned) void loadEditors(projectId);
+        else setEditors([]);
       } catch (err) {
+        if (isPermissionDenied(err)) {
+          setAccessDenied(true);
+          setError(null);
+          setTitle("");
+          setInput("");
+          setCurrentProjectId(projectId);
+          setReadonly(true);
+          setIsOwner(false);
+          return;
+        }
         setError("Error loading notebook: " + (err instanceof Error ? err.message : String(err)));
       }
     };
 
     void fetchNotebook();
-  }, [projectId, user]);
+  }, [projectId, user, searchParams]);
 
   useEffect(() => {
     const fetchUserNotebooks = async () => {
       if (!user) return;
       try {
-        const querySnapshot = await getDocs(
-          query(collection(db, "notebooks"), where("owner", "==", user.uid))
-        );
-        setNotebooks(
-          querySnapshot.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }))
-        );
+        const notebooksRef = collection(db, "notebooks");
+        const [owned, authored] = await Promise.all([
+          getDocs(query(notebooksRef, where("owner", "==", user.uid))),
+          getDocs(query(notebooksRef, where("authors", "array-contains", user.uid))),
+        ]);
+        const byId = new Map<string, Notebook>();
+        [...owned.docs, ...authored.docs].forEach((docSnap) => {
+          byId.set(docSnap.id, { id: docSnap.id, ...docSnap.data() });
+        });
+        setNotebooks([...byId.values()]);
       } catch (err) {
         setError("Error fetching your notebooks: " + (err instanceof Error ? err.message : String(err)));
       }
@@ -136,7 +291,11 @@ export default function Notes() {
     setCurrentProjectId(null);
     setError(null);
     setShowList(false);
+    setShowAccess(false);
     setReadonly(false);
+    setAccessDenied(false);
+    setIsOwner(false);
+    setEditors([]);
     editorRef.current?.closeFind();
     navigate("/notes");
   };
@@ -174,6 +333,7 @@ export default function Notes() {
           timestamp: new Date().toISOString(),
         });
         setCurrentProjectId(newNotebookRef.id);
+        setIsOwner(true);
         navigate(`/notes/${newNotebookRef.id}`);
       }
       return true;
@@ -185,9 +345,59 @@ export default function Notes() {
     }
   };
 
-  const handleSaveAndExitOrExit = async () => {
-    if (readonly) return;
-    if (isCtrlPressed) {
+  const handleSaveAs = async (): Promise<boolean> => {
+    setError(null);
+    if (!user) {
+      setError("You must be logged in.");
+      return false;
+    }
+    if (!title.trim()) {
+      setError("Title cannot be empty.");
+      return false;
+    }
+    if (!input.trim()) {
+      setError("Note content cannot be empty.");
+      return false;
+    }
+
+    try {
+      setSaving(true);
+      const newNotebookRef = doc(collection(db, "notebooks"));
+      await setDoc(newNotebookRef, {
+        title,
+        context: input,
+        authors: [user.uid],
+        owner: user.uid,
+        timestamp: new Date().toISOString(),
+      });
+      setCurrentProjectId(newNotebookRef.id);
+      setIsOwner(true);
+      setReadonly(false);
+      navigate(`/notes/${newNotebookRef.id}`);
+      return true;
+    } catch (err) {
+      setError("Error saving notebook: " + (err instanceof Error ? err.message : String(err)));
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const deleteNotebookById = async (notebookId: string) => {
+    if (!user) return;
+    if (!window.confirm("Delete this note? This cannot be undone.")) return;
+    try {
+      await deleteDoc(doc(db, "notebooks", notebookId));
+      setNotebooks((current) => current.filter((notebook) => notebook.id !== notebookId));
+      if (currentProjectId === notebookId) resetToNewNote();
+    } catch (err) {
+      setError("Error deleting notebook: " + (err instanceof Error ? err.message : String(err)));
+    }
+  };
+
+  const handleSaveAndExitOrExit = async (skipSave = isCtrlPressed) => {
+    if (readonly || accessDenied) return;
+    if (skipSave) {
       if (
         window.confirm(
           "Are you sure you want to exit without saving? Unsaved changes will be lost."
@@ -204,13 +414,89 @@ export default function Notes() {
     }
   };
 
+  const handleAddEditor = async () => {
+    if (!user || !currentProjectId || !isOwner) return;
+    const nickname = inviteNickname.trim();
+    if (!nickname) {
+      setAccessError("Enter a nickname.");
+      return;
+    }
+    setAccessBusy(true);
+    setAccessError(null);
+    try {
+      const found = await findUserDocByIdentifier(nickname);
+      if (!found) {
+        setAccessError("No user with that nickname.");
+        return;
+      }
+      const uid = userUidFromDoc(found);
+      if (uid === user.uid) {
+        setAccessError("You already own this note.");
+        return;
+      }
+      if (editors.some((entry) => entry.uid === uid)) {
+        setAccessError("That person already has access.");
+        return;
+      }
+      const label =
+        typeof found.data()?.nickname === "string" && found.data()?.nickname
+          ? String(found.data()?.nickname)
+          : nickname;
+      await grantEditorAccess("notebooks", currentProjectId, uid, label);
+      setInviteNickname("");
+      await loadEditors(currentProjectId);
+    } catch (addError) {
+      setAccessError(addError instanceof Error ? addError.message : "Could not add access.");
+    } finally {
+      setAccessBusy(false);
+    }
+  };
+
+  const handleRemoveEditor = async (uid: string) => {
+    if (!currentProjectId || !isOwner) return;
+    setAccessBusy(true);
+    setAccessError(null);
+    try {
+      await revokeEditorAccess("notebooks", currentProjectId, uid);
+      await loadEditors(currentProjectId);
+    } catch (removeError) {
+      setAccessError(removeError instanceof Error ? removeError.message : "Could not remove access.");
+    } finally {
+      setAccessBusy(false);
+    }
+  };
+
+  if (accessDenied) {
+    return (
+      <>
+        <SideMenu />
+        <EditorPage>
+          <AccessCard>
+            <AccessTitle>No access</AccessTitle>
+            <p>
+              You do not have access to this note. Open the edit link from the owner, or ask
+              them to add your nickname.
+            </p>
+            <Button type="button" onClick={resetToNewNote}>
+              My notes
+            </Button>
+          </AccessCard>
+        </EditorPage>
+      </>
+    );
+  }
+
   return (
     <>
       <SideMenu />
       <GadtacTextEditor
         ref={editorRef}
         user={user}
-        status={currentProjectId ? `Editing "${currentProjectId}"` : "New Unsaved Note"}
+        status={
+          currentProjectId
+            ? `${readonly ? "Viewing" : "Editing"} "${title.trim() || currentProjectId}"`
+            : "New Unsaved Note"
+        }
         statusAction={
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             {user && (
@@ -221,6 +507,17 @@ export default function Notes() {
                 {showList ? "Hide My Notes" : "View My Notes"}
               </Button>
             )}
+            {currentProjectId && isOwner ? (
+              <Button
+                style={{ padding: "4px 10px", fontSize: "13px" }}
+                onClick={() => {
+                  setShowAccess((open) => !open);
+                  if (currentProjectId) void loadEditors(currentProjectId);
+                }}
+              >
+                {showAccess ? "Hide access" : "Manage access"}
+              </Button>
+            ) : null}
             {currentProjectId && !readonly ? (
               <Button style={{ padding: "4px 10px", fontSize: "13px" }} onClick={resetToNewNote}>
                 Start New Note
@@ -248,8 +545,14 @@ export default function Notes() {
           if (success) alert("Notebook saved successfully!");
           return success;
         }}
+        onSaveAs={async () => {
+          const success = await handleSaveAs();
+          if (success) alert("Saved as a new notebook.");
+          return success;
+        }}
         onExit={handleSaveAndExitOrExit}
         onNew={resetToNewNote}
+        onDelete={currentProjectId && isOwner ? () => deleteNotebookById(currentProjectId) : undefined}
         overlay={
           showList ? (
             <>
@@ -271,6 +574,8 @@ export default function Notes() {
                           setInput(notebook.context || "");
                           setCurrentProjectId(notebook.id);
                           setReadonly(false);
+                          setAccessDenied(false);
+                          setIsOwner(true);
                           setShowList(false);
                           setError(null);
                           editorRef.current?.closeFind();
@@ -279,10 +584,66 @@ export default function Notes() {
                       >
                         {notebook.title || "(Untitled)"}
                       </ProjectTitleClickable>
+                      <DeleteIconButton
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          void deleteNotebookById(notebook.id);
+                        }}
+                      >
+                        Delete
+                      </DeleteIconButton>
                     </ProjectListItem>
                   ))
                 )}
               </ProjectList>
+            </>
+          ) : showAccess && isOwner ? (
+            <>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+                <strong style={{ color: "#fff", fontSize: 18 }}>People with access</strong>
+                <Button type="button" onClick={() => setShowAccess(false)}>
+                  Hide access
+                </Button>
+              </div>
+              <p style={{ color: "#c5d4e3", margin: 0 }}>
+                Add someone by nickname, or send them an edit link. They can open this note later
+                without the link.
+              </p>
+              <AccessRow>
+                <AccessInput
+                  value={inviteNickname}
+                  placeholder="Nickname"
+                  onChange={(event) => setInviteNickname(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      void handleAddEditor();
+                    }
+                  }}
+                />
+                <Button type="button" disabled={accessBusy} onClick={() => void handleAddEditor()}>
+                  Add
+                </Button>
+              </AccessRow>
+              {accessError ? <ErrorMessage>{accessError}</ErrorMessage> : null}
+              <AccessList>
+                {editors.length === 0 ? (
+                  <AccessItem>No one else has access yet.</AccessItem>
+                ) : (
+                  editors.map((entry) => (
+                    <AccessItem key={entry.uid}>
+                      <span>{entry.nickname}</span>
+                      <DeleteIconButton
+                        type="button"
+                        disabled={accessBusy}
+                        onClick={() => void handleRemoveEditor(entry.uid)}
+                      >
+                        Remove
+                      </DeleteIconButton>
+                    </AccessItem>
+                  ))
+                )}
+              </AccessList>
             </>
           ) : null
         }
@@ -302,27 +663,46 @@ export default function Notes() {
             {user && !readonly && (
               <Button
                 warning={isCtrlPressed}
-                onClick={handleSaveAndExitOrExit}
+                onClick={(event) => void handleSaveAndExitOrExit(event.ctrlKey)}
                 disabled={saving || (!isCtrlPressed && !user)}
               >
                 {isCtrlPressed ? "Exit without saving" : "Save and exit"}
               </Button>
             )}
-            {user && !readonly && (
-              <Button onClick={() => setShowList(!showList)}>
-                {showList ? "Hide My Notes" : "View My Notes"}
-              </Button>
-            )}
-            {currentProjectId && !readonly && (
+            {currentProjectId && isOwner && (
               <Button
-                onClick={() => {
-                  navigator.clipboard.writeText(
-                    `${window.location.origin}/notes/${currentProjectId}`
-                  );
-                  alert(`Copied link for notebook ID: ${currentProjectId}`);
+                onClick={async () => {
+                  const link = `${window.location.origin}/notes/${currentProjectId}`;
+                  try {
+                    await copyText(link);
+                    alert("Copied note link.");
+                  } catch {
+                    alert("Failed to copy link.");
+                  }
                 }}
               >
-                Copy Share Link
+                Copy note link
+              </Button>
+            )}
+            {currentProjectId && isOwner && (
+              <Button
+                onClick={async () => {
+                  try {
+                    const token = await getOrCreateEditToken("notebooks", currentProjectId);
+                    const link = `${window.location.origin}/notes/${currentProjectId}?edit=${token}`;
+                    await copyText(link);
+                    alert("Copied edit link.");
+                  } catch (copyError) {
+                    alert(copyError instanceof Error ? copyError.message : "Failed to copy link.");
+                  }
+                }}
+              >
+                Copy edit link
+              </Button>
+            )}
+            {currentProjectId && isOwner && (
+              <Button danger onClick={() => void deleteNotebookById(currentProjectId)}>
+                Delete Note
               </Button>
             )}
           </>

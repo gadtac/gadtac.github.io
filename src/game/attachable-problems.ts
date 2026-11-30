@@ -3,17 +3,19 @@ import { db } from "../firebase";
 import { getUserDocument } from "../user-document";
 import { displayDifficulty } from "./difficulty";
 import { normalizeProblemTags } from "./problem-tags";
+import { parseCourseItems } from "./courses";
 
 export type AttachableProblem = {
-  kind: "gadtac" | "local";
+  kind: "gadtac" | "local" | "course" | "set";
   id: string;
   number?: number;
   title: string;
   difficulty: string;
   tags: string[];
+  meta?: string;
 };
 
-export type AttachTab = "solved" | "search" | "solvedLocal" | "myLocal";
+export type AttachTab = "solved" | "search" | "solvedLocal" | "myLocal" | "courses" | "sets";
 
 let officialCache: AttachableProblem[] | null = null;
 let officialPromise: Promise<AttachableProblem[]> | null = null;
@@ -57,9 +59,10 @@ function timestampValue(data: Record<string, unknown>) {
 }
 
 export function problemChatLink(problem: AttachableProblem) {
-  return problem.kind === "gadtac"
-    ? `/problems/${problem.number}`
-    : `/view-local-problem/${encodeURIComponent(problem.id)}`;
+  if (problem.kind === "gadtac") return `/problems/${problem.number}`;
+  if (problem.kind === "local") return `/view-local-problem/${encodeURIComponent(problem.id)}`;
+  if (problem.kind === "course") return `/courses/${encodeURIComponent(problem.id)}`;
+  return `/problem-sets?open=${encodeURIComponent(problem.id)}`;
 }
 
 export function appendProblemLink(current: string, problem: AttachableProblem) {
@@ -133,6 +136,54 @@ export async function loadSolvedLocalProblems(uid: string): Promise<AttachablePr
     })
     .sort((left, right) => right.time - left.time)
     .map((entry) => entry.problem);
+}
+
+export async function loadAttachableCourses(uid: string): Promise<AttachableProblem[]> {
+  const snapshot = await getDocs(collection(db, "courses"));
+  return snapshot.docs
+    .flatMap((entry) => {
+      const data = entry.data() as Record<string, unknown>;
+      const ownerUID = typeof data.ownerUID === "string" ? data.ownerUID : "";
+      const isPublic = data.isPublic === true;
+      if (!isPublic && ownerUID !== uid) return [];
+      const items = parseCourseItems(data.items);
+      const notes = items.filter((item) => item.type === "note").length;
+      const problems = items.filter((item) => item.type === "local").length;
+      return [
+        {
+          kind: "course" as const,
+          id: entry.id,
+          title: String(data.name ?? "Untitled course"),
+          difficulty: "",
+          tags: [],
+          meta: `${notes} notes · ${problems} problems`,
+        },
+      ];
+    })
+    .sort((left, right) => left.title.localeCompare(right.title));
+}
+
+export async function loadAttachableSets(uid: string): Promise<AttachableProblem[]> {
+  const snapshot = await getDocs(collection(db, "problemSets"));
+  return snapshot.docs
+    .flatMap((entry) => {
+      const data = entry.data() as Record<string, unknown>;
+      const ownerUID = typeof data.ownerUID === "string" ? data.ownerUID : "";
+      const isPublic = data.isPublic !== false;
+      if (!isPublic && ownerUID !== uid) return [];
+      const count = Array.isArray(data.problems) ? data.problems.length : 0;
+      return [
+        {
+          kind: "set" as const,
+          id: entry.id,
+          title: String(data.name ?? "Untitled problem set"),
+          difficulty: "",
+          tags: [],
+          meta: `${count} problems`,
+        },
+      ];
+    })
+    .sort((left, right) => left.title.localeCompare(right.title));
 }
 
 export async function loadCreatedLocalProblems(uid: string): Promise<AttachableProblem[]> {

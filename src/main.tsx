@@ -1,6 +1,5 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-import App from "./App.tsx";
 
 const pagesRedirect = sessionStorage.getItem("gh-pages-redirect");
 if (pagesRedirect) {
@@ -8,8 +7,10 @@ if (pagesRedirect) {
   window.history.replaceState(null, "", pagesRedirect);
 }
 
-ReactDOM.createRoot(document.getElementById("root")!).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>
-);
+void import("./App.tsx").then(({ default: App }) => {
+  ReactDOM.createRoot(document.getElementById("root")!).render(
+    <React.StrictMode>
+      <App />
+    </React.StrictMode>
+  );
+});

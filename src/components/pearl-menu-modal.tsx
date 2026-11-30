@@ -26,7 +26,7 @@ const Overlay = styled.div`
 const Panel = styled.div`
   display: grid;
   gap: 12px;
-  width: min(560px, 100%);
+  width: min(720px, 100%);
   max-height: min(72vh, 640px);
   padding: 20px;
   overflow: hidden;
@@ -86,11 +86,11 @@ const FieldName = styled.div`
 `;
 
 const Snippet = styled.div`
-  overflow: hidden;
   color: #dce8f3;
   font-size: 13px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 `;
 
 const Actions = styled.div`

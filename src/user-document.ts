@@ -10,24 +10,53 @@ import {
   type DocumentData,
   type DocumentSnapshot,
 } from "firebase/firestore";
-import { db } from "./firebase";
+import { auth, db } from "./firebase";
 
 export const userDocumentRef = (uid: string) => doc(db, "users", uid);
+
+async function readUserByUid(uid: string) {
+  const directSnapshot = await getDoc(userDocumentRef(uid));
+  if (directSnapshot.exists()) return directSnapshot;
+  const legacySnapshot = await getDocs(
+    query(collection(db, "users"), where("id", "==", uid))
+  );
+  return legacySnapshot.docs[0] ?? null;
+}
 
 export async function getUserDocument(
   uid: string
 ): Promise<DocumentSnapshot<DocumentData> | null> {
-  const directSnapshot = await getDoc(userDocumentRef(uid));
+  if (!uid) return null;
+  await auth.authStateReady();
 
-  if (directSnapshot.exists()) {
-    return directSnapshot;
+  try {
+    return await readUserByUid(uid);
+  } catch (error) {
+    console.error("Error reading users/" + uid, error);
+    await new Promise((resolve) => window.setTimeout(resolve, 300));
+    return await readUserByUid(uid);
   }
+}
 
-  const legacySnapshot = await getDocs(
-    query(collection(db, "users"), where("id", "==", uid))
+export async function getAuthUserDocument(user: {
+  uid: string;
+  email?: string | null;
+}) {
+  const byUid = await getUserDocument(user.uid);
+  if (byUid) return byUid;
+
+  const email = user.email?.trim().toLowerCase();
+  if (!email) return null;
+
+  const byEmail = await getDocs(
+    query(collection(db, "users"), where("email", "==", email))
   );
+  if (!byEmail.empty) return byEmail.docs[0];
 
-  return legacySnapshot.docs[0] ?? null;
+  const byOriginal = await getDocs(
+    query(collection(db, "users"), where("email", "==", user.email?.trim()))
+  );
+  return byOriginal.docs[0] ?? null;
 }
 
 // Firestore rules that use get(/users/{uid}) cannot fall back to a legacy

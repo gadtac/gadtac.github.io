@@ -329,26 +329,78 @@ service cloud.firestore {
 
       function isAuthor() {
         return signedIn()
+          && resource.data.authors is list
           && request.auth.uid in resource.data.authors;
       }
 
-      allow read: if true;
+      function isNotebookOwner() {
+        return signedIn()
+          && (
+            resource.data.owner == request.auth.uid
+            || isAuthor()
+          );
+      }
+
+      function isNotebookEditor() {
+        return signedIn()
+          && exists(/databases/$(database)/documents/notebooks/$(notebookId)/editors/$(request.auth.uid));
+      }
+
+      function ownsNotebookDoc() {
+        return signedIn()
+          && exists(/databases/$(database)/documents/notebooks/$(notebookId))
+          && (
+            get(/databases/$(database)/documents/notebooks/$(notebookId)).data.owner
+              == request.auth.uid
+            || (
+              get(/databases/$(database)/documents/notebooks/$(notebookId)).data.authors is list
+              && request.auth.uid in get(/databases/$(database)/documents/notebooks/$(notebookId)).data.authors
+            )
+          );
+      }
+
+      allow read: if signedIn()
+        && (isNotebookOwner() || isNotebookEditor() || isAdmin());
 
       allow create: if signedIn()
         && request.resource.data.authors is list
         && request.resource.data.authors.size() > 0
         && request.resource.data.authors[0] == request.auth.uid
+        && request.resource.data.owner == request.auth.uid
         && request.resource.data.title is string
         && request.resource.data.context is string;
 
       allow update: if signedIn()
-        && (isAuthor() || isAdmin())
+        && (isNotebookOwner() || isAdmin() || isNotebookEditor())
         && request.resource.data.authors == resource.data.authors
+        && request.resource.data.owner == resource.data.owner
         && request.resource.data.title is string
         && request.resource.data.context is string;
 
       allow delete: if signedIn()
-        && (isAuthor() || isAdmin());
+        && (isNotebookOwner() || isAdmin());
+
+      match /editTokens/{token} {
+        allow get: if signedIn();
+        allow list, create, delete: if ownsNotebookDoc();
+      }
+
+      match /editors/{editorUid} {
+        allow get: if signedIn();
+        allow list: if ownsNotebookDoc();
+        allow create: if signedIn()
+          && (
+            (
+              editorUid == request.auth.uid
+              && request.resource.data.token is string
+              && exists(/databases/$(database)/documents/notebooks/$(notebookId)/editTokens/$(request.resource.data.token))
+            )
+            || ownsNotebookDoc()
+          );
+        allow delete: if signedIn()
+          && (editorUid == request.auth.uid || ownsNotebookDoc());
+        allow update: if ownsNotebookDoc();
+      }
     }
 
 
@@ -509,7 +561,11 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isAdmin();
+      allow delete: if isAdmin()
+        || (
+          signedIn()
+          && resource.data.creatorUID == request.auth.uid
+        );
 
       function problemNumber() {
         return get(/databases/$(database)/documents/problems/$(problemId)).data.number;
@@ -587,22 +643,30 @@ service cloud.firestore {
       allow create: if signedIn()
         && request.resource.data.ownerId == request.auth.uid;
 
-      // 소유자 또는 관리자 수정
+      function isLocalEditor() {
+        return signedIn()
+          && exists(/databases/$(database)/documents/localProblems/$(problemId)/editors/$(request.auth.uid));
+      }
+
+      // 소유자, 편집 권한자 또는 관리자 수정
       allow update: if signedIn()
         && (
           isAdmin()
           || request.auth.uid == resource.data.ownerId
-        );
+          || isLocalEditor()
+        )
+        && request.resource.data.ownerId == resource.data.ownerId;
 
       // 풀이 통계 갱신 (일반 사용자)
-      // solvers, numSolvers, numSubmissions 필드만 변경 가능
+      // solvers, numSolvers, numSubmissions, delayedResults 필드만 변경 가능
       allow update: if signedIn()
         && request.resource.data.diff(resource.data)
           .affectedKeys()
           .hasOnly([
             "solvers",
             "numSolvers",
-            "numSubmissions"
+            "numSubmissions",
+            "delayedResults"
           ])
 
         // solvers 변경 시: 기존 리스트를 유지하면서 자기 자신(UID)이 추가되는 경우만 허용
@@ -619,6 +683,24 @@ service cloud.firestore {
               )
             )
           )
+        )
+
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(["delayedResults"])
+          || (
+            request.resource.data.delayedResults is map
+            && request.resource.data.delayedResults.diff(
+              resource.data.keys().hasAll(["delayedResults"])
+                && resource.data.delayedResults is map
+                ? resource.data.delayedResults
+                : {}
+            ).affectedKeys().hasOnly([request.auth.uid])
+            && !(
+              resource.data.keys().hasAll(["delayedResults"])
+              && resource.data.delayedResults is map
+              && request.auth.uid in resource.data.delayedResults
+            )
+          )
         );
 
       // 삭제
@@ -627,6 +709,39 @@ service cloud.firestore {
           isAdmin()
           || request.auth.uid == resource.data.ownerId
         );
+
+      match /editTokens/{token} {
+        allow get: if signedIn();
+        allow list: if signedIn()
+          && exists(/databases/$(database)/documents/localProblems/$(problemId))
+          && get(/databases/$(database)/documents/localProblems/$(problemId)).data.ownerId
+            == request.auth.uid;
+        allow create, delete: if signedIn()
+          && exists(/databases/$(database)/documents/localProblems/$(problemId))
+          && get(/databases/$(database)/documents/localProblems/$(problemId)).data.ownerId
+            == request.auth.uid;
+      }
+
+      match /editors/{editorUid} {
+        allow get: if signedIn();
+        allow list: if signedIn()
+          && exists(/databases/$(database)/documents/localProblems/$(problemId))
+          && get(/databases/$(database)/documents/localProblems/$(problemId)).data.ownerId
+            == request.auth.uid;
+        allow create: if signedIn()
+          && editorUid == request.auth.uid
+          && request.resource.data.token is string
+          && exists(/databases/$(database)/documents/localProblems/$(problemId)/editTokens/$(request.resource.data.token));
+        allow delete: if signedIn()
+          && (
+            editorUid == request.auth.uid
+            || (
+              exists(/databases/$(database)/documents/localProblems/$(problemId))
+              && get(/databases/$(database)/documents/localProblems/$(problemId)).data.ownerId
+                == request.auth.uid
+            )
+          );
+      }
     }
 
     match /problemSets/{problemSetId} {
@@ -775,6 +890,61 @@ service cloud.firestore {
         allow delete: if signedIn()
           && voterUID == request.auth.uid
           && validVoteMutation();
+      }
+    }
+
+    match /courses/{courseId} {
+      allow read: if true;
+
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly([
+          "ownerUID",
+          "ownerName",
+          "name",
+          "description",
+          "items",
+          "createdAt",
+          "isPublic"
+        ])
+        && request.resource.data.ownerUID == request.auth.uid
+        && request.resource.data.ownerName is string
+        && request.resource.data.ownerName.size() > 0
+        && request.resource.data.ownerName.size() <= 100
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 100
+        && request.resource.data.description is string
+        && request.resource.data.description.size() <= 2000
+        && request.resource.data.items is list
+        && request.resource.data.items.size() > 0
+        && request.resource.data.items.size() <= 80
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.isPublic is bool;
+
+      allow update: if signedIn()
+        && resource.data.ownerUID == request.auth.uid
+        && request.resource.data.ownerUID == resource.data.ownerUID
+        && request.resource.data.diff(resource.data)
+          .affectedKeys()
+          .hasOnly(["name", "description", "items", "ownerName", "isPublic"])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 100
+        && request.resource.data.description is string
+        && request.resource.data.description.size() <= 2000
+        && request.resource.data.items is list
+        && request.resource.data.items.size() > 0
+        && request.resource.data.items.size() <= 80
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(["isPublic"])
+          || request.resource.data.isPublic is bool
+        );
+
+      allow delete: if signedIn()
+        && resource.data.ownerUID == request.auth.uid;
+
+      match /progress/{progressUid} {
+        allow read, write: if signedIn() && progressUid == request.auth.uid;
       }
     }
 
@@ -994,13 +1164,50 @@ service cloud.firestore {
 
     match /contests/{contestId} {
 
+      function gammaStaffFor(gammaId) {
+        return signedIn()
+          && gammaId is string
+          && gammaId.size() > 0
+          && exists(/databases/$(database)/documents/gammas/$(gammaId))
+          && (
+            get(/databases/$(database)/documents/gammas/$(gammaId)).data.ownerUID
+              == request.auth.uid
+            || (
+              exists(/databases/$(database)/documents/gammas/$(gammaId)/people/$(request.auth.uid))
+              && get(/databases/$(database)/documents/gammas/$(gammaId)/people/$(request.auth.uid))
+                .data.role in ["owner", "manager"]
+              && get(/databases/$(database)/documents/gammas/$(gammaId)/people/$(request.auth.uid))
+                .data.banned != true
+            )
+          );
+      }
+
       allow read: if true;
 
-      allow create: if isAdmin();
+      allow create: if isAdmin()
+        || (
+          signedIn()
+          && request.resource.data.gammaId is string
+          && gammaStaffFor(request.resource.data.gammaId)
+        );
 
-      allow update: if isAdmin();
+      allow update: if isAdmin()
+        || (
+          resource.data.gammaId is string
+          && gammaStaffFor(resource.data.gammaId)
+        )
+        || (
+          signedIn()
+          && request.resource.data.diff(resource.data)
+            .affectedKeys()
+            .hasOnly(["registered", "sessions"])
+        );
 
-      allow delete: if isAdmin();
+      allow delete: if isAdmin()
+        || (
+          resource.data.gammaId is string
+          && gammaStaffFor(resource.data.gammaId)
+        );
     }
 
 

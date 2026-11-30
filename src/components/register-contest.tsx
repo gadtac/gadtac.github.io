@@ -1,10 +1,15 @@
-import { useParams, useNavigate } from "react-router-dom"; // Import useNavigate for redirection
+import { useParams, useNavigate } from "react-router-dom";
 import styled from "styled-components";
 import SideMenu from "./sidemenu";
 import { useState, useEffect } from "react";
-import { doc, getDoc, updateDoc, arrayUnion } from "firebase/firestore";
+import { arrayUnion, doc, getDoc, updateDoc } from "firebase/firestore";
 import { db } from "../firebase";
-import { getAuth } from "firebase/auth"; // For getting the user ID
+import { getAuth } from "firebase/auth";
+import { getUserDocument } from "../user-document";
+import { useLanguage } from "../language";
+import { HONOR_PLEDGE, honorPledgeMatches } from "../game/honor-pledge";
+import { accountAgeDays, gammaMembershipDays } from "../game/contest-spec";
+import { personRef } from "../game/gamma-people";
 
 const Wrapper = styled.div`
   display: flex;
@@ -24,19 +29,47 @@ const Title = styled.h1`
 const AgreementContainer = styled.div`
   margin-top: 30px;
   padding: 20px;
-  background-color: rgb(14, 69, 30); /* Dark Green */
-  border-radius: 15px; /* Rounded corners */
-  width: 100%; /* Adjust the width as needed */
-  max-width: 800px; /* Limit the maximum width */
+  background-color: rgb(14, 69, 30);
+  border-radius: 15px;
+  width: 100%;
+  max-width: 800px;
   margin-left: auto;
   margin-right: auto;
-  text-align: left; /* Center-align the content */
+  text-align: left;
 `;
 
 const Agreement = styled.p`
   font-size: 18px;
   line-height: 1.6;
   color: white;
+`;
+
+const PledgeBox = styled.label`
+  display: grid;
+  gap: 8px;
+  margin-top: 20px;
+  font-size: 15px;
+`;
+
+const PledgeInput = styled.input`
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid #4a6a52;
+  border-radius: 8px;
+  background: #082012;
+  color: #fff;
+  font: inherit;
+  box-sizing: border-box;
+`;
+
+const Phrase = styled.code`
+  display: block;
+  margin-top: 6px;
+  padding: 8px 10px;
+  color: #d9f5df;
+  background: #0a2a16;
+  border-radius: 8px;
+  white-space: pre-wrap;
 `;
 
 const CheckboxContainer = styled.div`
@@ -63,131 +96,191 @@ const Button = styled.button`
   margin-right: auto;
 `;
 
+const ErrorText = styled.p`
+  text-align: center;
+  color: #ffb4b4;
+`;
+
 export default function RegisterContest() {
   const { contestId } = useParams();
-  const [contestName, setContestName] = useState<string>("");
+  const { language, t } = useLanguage();
+  const [contestName, setContestName] = useState("");
   const [agreed, setAgreed] = useState(false);
+  const [pledge, setPledge] = useState("");
   const [contestStartDate, setContestStartDate] = useState<Date | null>(null);
-  const navigate = useNavigate(); // useNavigate hook for redirection
+  const [contestEndDate, setContestEndDate] = useState<Date | null>(null);
+  const [timingMode, setTimingMode] = useState<"fixed" | "personal">("fixed");
+  const [gammaId, setGammaId] = useState("");
+  const [minAccountAgeDays, setMinAccountAgeDays] = useState(0);
+  const [alreadyRegistered, setAlreadyRegistered] = useState(false);
+  const [error, setError] = useState("");
+  const navigate = useNavigate();
+  const phrase = HONOR_PLEDGE[language];
+  const pledgeOk = honorPledgeMatches(language, pledge);
+
+  useEffect(() => {
+    setAgreed(false);
+  }, [language]);
 
   useEffect(() => {
     const fetchContest = async () => {
       if (!contestId) return;
-
       try {
-        const docRef = doc(db, "contests", contestId);
-        const docSnap = await getDoc(docRef);
-
+        const docSnap = await getDoc(doc(db, "contests", contestId));
         if (docSnap.exists()) {
           const data = docSnap.data();
           setContestName(data.name || "Unknown Contest");
-
-          // Check if the contest has a start date and set it
-          const startDate = data.startDate ? new Date(data.startDate) : null;
+          const startDate = data.startDate ? new Date(data.startDate) : data.startedOn?.toDate?.() ?? null;
+          const endDate = data.endingAt?.toDate?.() ?? null;
           setContestStartDate(startDate);
+          setContestEndDate(endDate || null);
+          setTimingMode(data.timingMode === "personal" ? "personal" : "fixed");
+          setGammaId(typeof data.gammaId === "string" ? data.gammaId : "");
+          const gammaContest = typeof data.gammaId === "string" && data.gammaId;
+          setMinAccountAgeDays(
+            gammaContest
+              ? typeof data.minGammaMembershipDays === "number"
+                ? data.minGammaMembershipDays
+                : typeof data.minAccountAgeDays === "number"
+                  ? data.minAccountAgeDays
+                  : 0
+              : typeof data.minAccountAgeDays === "number"
+                ? data.minAccountAgeDays
+                : 0
+          );
+          const user = getAuth().currentUser;
+          const registered = Array.isArray(data.registered) ? data.registered : [];
+          const isRegistered =
+            !!user && registered.some((entry: { id: string }) => entry.id === user.uid);
+          setAlreadyRegistered(isRegistered);
+          if (isRegistered && startDate && Date.now() >= startDate.getTime()) {
+            navigate(`/contest/${contestId}`);
+          }
         } else {
           setContestName("Contest Not Found");
         }
-      } catch (error) {
-        console.error("Error fetching contest:", error);
+      } catch (loadError) {
+        console.error("Error fetching contest:", loadError);
         setContestName("Error Loading Contest");
       }
     };
-
-    fetchContest();
+    void fetchContest();
   }, [contestId]);
 
   const handleRegister = async () => {
-    if (!contestId) return;
-
-    // Check if the contest has already started
-    if (contestStartDate && new Date() > contestStartDate) {
-      alert("Error! : Contest already started");
+    if (!contestId || !pledgeOk || !agreed) return;
+    const now = new Date();
+    if (contestEndDate && now >= contestEndDate) {
+      setError("This contest has ended.");
       return;
     }
-
-    const user = getAuth().currentUser; // Get the current logged-in user
+    if (timingMode !== "personal" && contestStartDate && now > contestStartDate) {
+      setError("This contest has already started.");
+      return;
+    }
+    const user = getAuth().currentUser;
     if (!user) {
-      alert("You must be logged in to register.");
+      setError("You must be logged in to register.");
       return;
     }
-
-    const userId = user.uid; // User's unique ID
-
     try {
-      const docRef = doc(db, "contests", contestId);
-      const docSnap = await getDoc(docRef);
-
-      if (docSnap.exists()) {
-        const data = docSnap.data();
-        const registered = data.registered || []; // Get the registered array (or empty array if it doesn't exist)
-
-        // Check if the user is already registered
-        if (registered.some((entry: { id: string }) => entry.id === userId)) {
-          alert("You have already registered for this contest.");
+      if (gammaId) {
+        const memberSnap = await getDoc(personRef(gammaId, user.uid));
+        const gammaSnap = await getDoc(doc(db, "gammas", gammaId));
+        const isOwner = gammaSnap.data()?.ownerUID === user.uid;
+        if (memberSnap.exists() && memberSnap.data().banned === true) {
+          setError(t("contests.notInGamma"));
           return;
         }
-
-        // Add the user to the registered array with a value of zero
-        await updateDoc(docRef, {
-          registered: arrayUnion({ id: userId, score: 0 }), // Add a pair of userId and number: 0 to registered array
-        });
-
-        alert("Successfully registered for the contest!");
-      } else {
-        alert("Contest not found.");
+        if (!memberSnap.exists() && !isOwner) {
+          setError(t("contests.notInGamma"));
+          return;
+        }
+        if (minAccountAgeDays > 0 && !isOwner) {
+          const age = gammaMembershipDays(memberSnap.data() as Record<string, unknown> | undefined);
+          if (age < minAccountAgeDays) {
+            setError(t("contests.tooNewGamma", { days: minAccountAgeDays }));
+            return;
+          }
+        }
+      } else if (minAccountAgeDays > 0) {
+        const profile = await getUserDocument(user.uid);
+        const age = accountAgeDays(profile?.data() as Record<string, unknown> | undefined);
+        if (age < minAccountAgeDays) {
+          setError(t("contests.tooNew", { days: minAccountAgeDays }));
+          return;
+        }
       }
-    } catch (error) {
-      console.error("Error registering for contest:", error);
-      alert("An error occurred while registering for the contest.");
+      const docRef = doc(db, "contests", contestId);
+      const docSnap = await getDoc(docRef);
+      if (!docSnap.exists()) {
+        setError("Contest not found.");
+        return;
+      }
+      const registered = docSnap.data().registered || [];
+      if (registered.some((entry: { id: string }) => entry.id === user.uid)) {
+        setError("You have already registered for this contest.");
+        return;
+      }
+      await updateDoc(docRef, {
+        registered: arrayUnion({ id: user.uid, score: 0 }),
+      });
+      navigate(gammaId ? `/gammas/${gammaId}` : "/contests");
+    } catch (registerError) {
+      console.error("Error registering for contest:", registerError);
+      setError("An error occurred while registering for the contest.");
     }
   };
 
   return (
     <>
-    <SideMenu />
-    <Wrapper>
-      <Title>{contestName}</Title>
-      <AgreementContainer>
-        <Agreement>
-          <strong>Contest Agreement</strong>
-          <br />
-          <br />
-          By participating in this contest, I agree to the following terms:
-          <br />
-          <br />
-          - I will not share or discuss any problems, answers, or solutions during or after the contest with anyone until the contest is officially over.
-          <br />
-          - I will not use any unauthorized tools or resources, including but not limited to:
-          <ul style={{ textAlign: "left", paddingLeft: "20px" }}>
-            <li>AI-powered assistants (e.g., ChatGPT, Wolfram Alpha, etc.)</li>
-            <li>Online math solvers or problem databases</li>
-            <li>Calculators, unless explicitly allowed by the contest rules</li>
-            <li>Communication with other participants or external individuals</li>
-          </ul>
-          - I understand that any form of cheating or plagiarism may result in disqualification.
-          <br />
-          - I confirm that I am the one solving the problems and not impersonating anyone else.
-          <br />
-          - I understand that my performance may be recorded for scoring, analytics, or future references.
-          <br />
-          <br />
-          I agree to abide by the rules and maintain the integrity of the contest.
-        </Agreement>
-      </AgreementContainer>
-      <CheckboxContainer>
-        <input
-          type="checkbox"
-          id="agree"
-          checked={agreed}
-          onChange={() => setAgreed(!agreed)}
-        />
-        <label htmlFor="agree"> I agree to this agreement</label>
-      </CheckboxContainer>
-      <Button disabled={!agreed} onClick={handleRegister}>
-        Register
-      </Button>
-    </Wrapper>
+      <SideMenu />
+      <Wrapper>
+        <Title>{contestName}</Title>
+        <AgreementContainer>
+          <Agreement>
+            <strong>{t("contests.agreementTitle")}</strong>
+            <br />
+            <br />
+            {t("contests.agreementBody")}
+          </Agreement>
+          <PledgeBox>
+            {t("contests.pledgeHint")}
+            <Phrase>{phrase}</Phrase>
+            <PledgeInput
+              value={pledge}
+              onChange={(event) => {
+                setPledge(event.target.value);
+                if (!honorPledgeMatches(language, event.target.value)) setAgreed(false);
+              }}
+              placeholder={phrase}
+            />
+          </PledgeBox>
+        </AgreementContainer>
+        <CheckboxContainer>
+          <input
+            type="checkbox"
+            id="agree"
+            checked={agreed}
+            disabled={!pledgeOk}
+            onChange={() => setAgreed(!agreed)}
+          />
+          <label htmlFor="agree"> {t("contests.agree")}</label>
+        </CheckboxContainer>
+        {alreadyRegistered ? (
+          <ErrorText>
+            You are registered. The contest opens at{" "}
+            {contestStartDate ? contestStartDate.toLocaleString() : "the start time"}.
+          </ErrorText>
+        ) : null}
+        {error ? <ErrorText>{error}</ErrorText> : null}
+        <Button
+          disabled={!agreed || !pledgeOk || alreadyRegistered}
+          onClick={() => void handleRegister()}
+        >
+          {t("contests.register")}
+        </Button>
+      </Wrapper>
     </>
   );
 }

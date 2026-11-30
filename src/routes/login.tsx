@@ -1,45 +1,20 @@
 import React, { useState, useEffect } from "react";
 import { auth } from "../firebase";
-import { useLanguage, usesKoreanLegalNotice } from "../language";
+import { useLanguage } from "../language";
 import { Link, useNavigate } from "react-router-dom";
-import { FirebaseError } from "firebase/app";
 import { signInWithEmailAndPassword } from "firebase/auth";
+import { firebaseErrorCode, firebaseErrorMessage } from "../game/firebase-error";
 import {
   Error,
   Form,
   Input,
   Switcher,
+  Title,
   Wrapper,
 } from "../components/auth-components";
 import GithubButton from "../components/github-btn";
 import "./TypewriterAnimation.css";
 import "./ResponsiveStyles.css";  // Import responsive styles
-import styled from "styled-components";
-
-const GithubLegalFields = styled.div`
-  display: grid;
-  gap: 8px;
-  width: 100%;
-  max-width: 420px;
-  margin-top: 22px;
-  padding: 12px;
-  color: #dce5ee;
-  background: #111b26;
-  border: 1px solid #40505f;
-  border-radius: 8px;
-  font-size: 13px;
-  line-height: 1.5;
-
-  a {
-    color: #9dc5e8;
-  }
-`;
-
-const GithubLegalCheck = styled.label`
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-`;
 
 const studies = [
   { name: "Geometry", color: "#ff0060" },
@@ -51,9 +26,8 @@ const studies = [
 ];
 
 export default function CreateAccount() {
-  const { language, t } = useLanguage();
+  const { t } = useLanguage();
   const navigate = useNavigate();
-  const showKoreanLegalNotice = usesKoreanLegalNotice(language);
   const [isLoading, setLoading] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -61,8 +35,6 @@ export default function CreateAccount() {
   const [currentStudy, setCurrentStudy] = useState(0);
   const [displayedText, setDisplayedText] = useState("");
   const [isTyping, setIsTyping] = useState(true);
-  const [privacyAcknowledged, setPrivacyAcknowledged] = useState(false);
-  const [ageConfirmed, setAgeConfirmed] = useState(false);
 
   useEffect(() => {
     const text = studies[currentStudy].name;
@@ -108,32 +80,49 @@ export default function CreateAccount() {
     e.preventDefault();
     setError("");
 
-    if (isLoading || !email.trim() || !password.trim()) {
+    const trimmedEmail = email.trim();
+    if (isLoading || !trimmedEmail || !password.trim()) {
       setError(t("auth.fillFields"));
       return;
     }
 
     try {
       setLoading(true);
-      await signInWithEmailAndPassword(auth, email, password);
+      await signInWithEmailAndPassword(auth, trimmedEmail, password);
       navigate("/");
     } catch (err) {
-      if (err instanceof FirebaseError) {
-        switch (err.code) {
-          case "auth/user-not-found":
-            setError(t("auth.noAccountFound"));
-            break;
-          case "auth/wrong-password":
-            setError(t("auth.wrongPassword"));
-            break;
-          case "auth/too-many-requests":
-            setError(t("auth.tooManyAttempts"));
-            break;
-          default:
-            setError(t("auth.unexpected"));
-        }
-      } else {
-        setError(t("auth.connectionError"));
+      console.error("Login failed:", err);
+      const code = firebaseErrorCode(err);
+      switch (code) {
+        case "auth/user-not-found":
+          setError(t("auth.noAccountFound"));
+          break;
+        case "auth/wrong-password":
+        case "auth/invalid-credential":
+        case "auth/invalid-login-credentials":
+          setError(t("auth.invalidCredential"));
+          break;
+        case "auth/invalid-email":
+          setError(t("auth.invalidEmail"));
+          break;
+        case "auth/user-disabled":
+          setError(t("auth.userDisabled"));
+          break;
+        case "auth/too-many-requests":
+          setError(t("auth.tooManyAttempts"));
+          break;
+        case "auth/network-request-failed":
+          setError(t("auth.connectionError"));
+          break;
+        case "auth/unauthorized-domain":
+        case "auth/operation-not-allowed":
+        case "auth/api-key-not-valid.-please-pass-a-valid-api-key.":
+          setError(`${t("auth.unexpected")} (${code})`);
+          break;
+        default:
+          setError(
+            `${t("auth.unexpected")}${code ? ` (${code})` : firebaseErrorMessage(err) ? ` (${firebaseErrorMessage(err)})` : ""}`
+          );
       }
     } finally {
       setLoading(false);
@@ -153,6 +142,7 @@ export default function CreateAccount() {
       </div>
 
       {/* Login Form */}
+      <Title>{t("auth.login")}</Title>
       <Form onSubmit={handleSubmit}>
         <Input
           onChange={handleChange}
@@ -185,33 +175,7 @@ export default function CreateAccount() {
         {t("auth.noAccount")}{" "}
         <Link to="/create-account">{t("auth.createOne")}</Link>
       </Switcher>
-      {showKoreanLegalNotice && (
-        <GithubLegalFields>
-          <span>
-            {t("legal.readPolicy")}{" "}
-            <Link to="/privacy-policy">{t("legal.privacyPolicy")}</Link>
-          </span>
-          <GithubLegalCheck>
-            <input
-              type="checkbox"
-              checked={privacyAcknowledged}
-              onChange={(event) => setPrivacyAcknowledged(event.target.checked)}
-            />
-            {t("legal.privacyAcknowledgement")}
-          </GithubLegalCheck>
-          <GithubLegalCheck>
-            <input
-              type="checkbox"
-              checked={ageConfirmed}
-              onChange={(event) => setAgeConfirmed(event.target.checked)}
-            />
-            {t("legal.ageConfirmation")}
-          </GithubLegalCheck>
-        </GithubLegalFields>
-      )}
-      <GithubButton
-        disabled={showKoreanLegalNotice && (!privacyAcknowledged || !ageConfirmed)}
-      />
+      <GithubButton />
     </Wrapper>
   );
 }

@@ -1,7 +1,6 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
-import { useParams } from 'react-router-dom';
-import { collection, query, where, getDocs, getDoc, doc, updateDoc, arrayUnion, increment, Timestamp, runTransaction, addDoc, onSnapshot, setDoc } from 'firebase/firestore';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { collection, query, where, getDocs, getDoc, doc, updateDoc, arrayUnion, increment, Timestamp, runTransaction, addDoc, onSnapshot, setDoc, deleteDoc } from 'firebase/firestore';
 import { buildSolveReward } from '../game/economy';
 import { db } from '../firebase';
 import ReactMarkdown from 'react-markdown';
@@ -290,9 +289,15 @@ const ContributionBody = styled.p`
   white-space: pre-wrap;
 `;
 
+const OwnerActions = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 16px;
+`;
+
 const EditProblemLink = styled(Link)`
   display: inline-block;
-  margin: 0 0 16px;
   padding: 8px 14px;
   border-radius: 999px;
   background: #2a2a2a;
@@ -302,6 +307,21 @@ const EditProblemLink = styled(Link)`
 
   &:hover {
     background: #3a3a3a;
+  }
+`;
+
+const DeleteProblemButton = styled.button`
+  display: inline-block;
+  padding: 8px 14px;
+  border: 0;
+  border-radius: 999px;
+  background: #7a1f1f;
+  color: #fff;
+  font-weight: 700;
+  cursor: pointer;
+
+  &:hover {
+    background: #9b2c2c;
   }
 `;
 
@@ -528,6 +548,7 @@ const CloseButton = styled.button`
 
 const Problems: React.FC = () => {
   const { t } = useLanguage();
+  const navigate = useNavigate();
   const { number } = useParams<{ number: string }>();
   const [problem, setProblem] = useState<ProblemData | null>(null);
   usePageTitle(problem ? `${problem.number}. ${problem.name}` : null);
@@ -1223,7 +1244,25 @@ const Problems: React.FC = () => {
         </ProblemTags>
       )}
       {canEditProblem && number && (
-        <EditProblemLink to={`/problems/${number}/edit`}>{t("problems.edit")}</EditProblemLink>
+        <OwnerActions>
+          <EditProblemLink to={`/problems/${number}/edit`}>{t("problems.edit")}</EditProblemLink>
+          {problem.creatorUID === user?.uid && (
+            <DeleteProblemButton
+              type="button"
+              onClick={() => {
+                if (!problemId || !window.confirm(t("problems.deleteConfirm"))) return;
+                void deleteDoc(doc(db, "problems", problemId))
+                  .then(() => navigate("/playground"))
+                  .catch((deleteError) => {
+                    console.error(deleteError);
+                    alert(deleteError instanceof Error ? deleteError.message : "Could not delete the problem.");
+                  });
+              }}
+            >
+              {t("problems.delete")}
+            </DeleteProblemButton>
+          )}
+        </OwnerActions>
       )}
       {isUnofficial && (
         <CreatorLine>

@@ -14,6 +14,7 @@ import {
   query,
   setDoc,
   updateDoc,
+  where,
 } from "firebase/firestore";
 import { auth, db } from "../firebase";
 import SideMenu from "./sidemenu";
@@ -334,6 +335,7 @@ export default function Gamma() {
   usePageTitle(gamma?.name);
   const [forums, setForums] = useState<NamedItem[]>([]);
   const [chats, setChats] = useState<NamedItem[]>([]);
+  const [contests, setContests] = useState<Array<{ id: string; name: string; startedOn: string }>>([]);
   const [forumName, setForumName] = useState("");
   const [chatName, setChatName] = useState("");
   const [error, setError] = useState("");
@@ -353,9 +355,10 @@ export default function Gamma() {
       }
       setGamma(snapshot.data() as GammaData);
 
-      const [forumSnap, chatSnap] = await Promise.all([
+      const [forumSnap, chatSnap, contestSnap] = await Promise.all([
         getDocs(collection(db, "gammas", gammaId, "forums")),
         getDocs(collection(db, "gammas", gammaId, "chats")),
+        getDocs(query(collection(db, "contests"), where("gammaId", "==", gammaId))),
       ]);
       setForums(
         forumSnap.docs.map((entry) => ({
@@ -376,6 +379,17 @@ export default function Gamma() {
           createdByNickname: entry.data().createdByNickname || "",
           createdBy: entry.data().createdBy || "",
         }))
+      );
+      setContests(
+        contestSnap.docs.map((entry) => {
+          const data = entry.data();
+          const started = data.startedOn?.toDate?.() as Date | undefined;
+          return {
+            id: entry.id,
+            name: typeof data.name === "string" ? data.name : "Contest",
+            startedOn: started ? started.toLocaleString() : "",
+          };
+        })
       );
     };
 
@@ -651,6 +665,26 @@ export default function Gamma() {
             )}
           </Column>
         </Columns>
+
+        <Column style={{ marginTop: 16 }}>
+          <HeaderRow>
+            <SectionTitle>Gamma contests</SectionTitle>
+            {staff && (
+              <Button type="button" onClick={() => navigate(`/gammas/${gammaId}/create-contest`)}>
+                Host contest
+              </Button>
+            )}
+          </HeaderRow>
+          <List>
+            {contests.length === 0 && <Empty>No contests yet.</Empty>}
+            {contests.map((contest) => (
+              <Item key={contest.id} to={`/register-contest/${contest.id}`}>
+                {contest.name}
+                {contest.startedOn ? ` · ${contest.startedOn}` : ""}
+              </Item>
+            ))}
+          </List>
+        </Column>
 
         <Column style={{ marginTop: 16 }}>
           <SectionTitle>Recent activities</SectionTitle>

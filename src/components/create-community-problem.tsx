@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useState } from "react";
-import { addDoc, collection, doc, getDocs, query, updateDoc, where } from "firebase/firestore";
+import { addDoc, collection, deleteDoc, doc, getDocs, query, updateDoc, where } from "firebase/firestore";
 import { useNavigate, useParams } from "react-router-dom";
 import styled from "styled-components";
 import ReactMarkdown from "react-markdown";
@@ -152,6 +152,11 @@ const Button = styled.button`
 const SecondaryButton = styled(Button)`
   background: #374151;
   color: white;
+`;
+
+const DangerButton = styled(Button)`
+  background: #7a1f1f;
+  color: #fff;
 `;
 
 const Error = styled.p`
@@ -525,15 +530,37 @@ export default function CreateCommunityProblem() {
               </Note>
             )}
             {error && <Error>{error}</Error>}
-            <Button type="submit" disabled={submitting || !nickname || (editing && !allowedToEdit)}>
-              {submitting
-                ? editing
-                  ? "Saving..."
-                  : "Creating..."
-                : editing
-                ? "Save changes"
-                : "Create problem"}
-            </Button>
+            <ButtonRow>
+              <Button type="submit" disabled={submitting || !nickname || (editing && !allowedToEdit)}>
+                {submitting
+                  ? editing
+                    ? "Saving..."
+                    : "Creating..."
+                  : editing
+                  ? "Save changes"
+                  : "Create problem"}
+              </Button>
+              {editing && allowedToEdit && problemDocId ? (
+                <DangerButton
+                  type="button"
+                  onClick={() => {
+                    if (!window.confirm("Delete this problem? This cannot be undone.")) return;
+                    void deleteDoc(doc(db, "problems", problemDocId))
+                      .then(() => navigate("/playground"))
+                      .catch((deleteError) => {
+                        console.error(deleteError);
+                        setError(
+                          deleteError instanceof Error
+                            ? deleteError.message
+                            : "Could not delete the problem."
+                        );
+                      });
+                  }}
+                >
+                  Delete problem
+                </DangerButton>
+              ) : null}
+            </ButtonRow>
           </SettingsPanel>
 
           <StatementColumn>

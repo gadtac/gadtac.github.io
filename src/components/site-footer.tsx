@@ -170,6 +170,7 @@ export default function SiteFooter() {
           <ColumnTitle>{t("footer.learning")}</ColumnTitle>
           <FooterLink to="/playground">{t("footer.problems")}</FooterLink>
           <FooterLink to="/problem-sets">{t("footer.problemSets")}</FooterLink>
+          <FooterLink to="/courses">{t("footer.courses")}</FooterLink>
           <FooterLink to="/challenges">{t("footer.challenges")}</FooterLink>
           <FooterLink to="/contests">{t("footer.contests")}</FooterLink>
         </LinkColumn>
@@ -188,7 +189,9 @@ export default function SiteFooter() {
           <FooterLink to="/create-local-problem">{t("footer.createLocal")}</FooterLink>
           <FooterLink to="/create-problem">{t("footer.createGadtac")}</FooterLink>
           <FooterLink to="/profile">{t("footer.profile")}</FooterLink>
-          <FooterLink to="/privacy-policy">{t("legal.privacyPolicy")}</FooterLink>
+          <FooterLink to="/privacy-policy" style={{ fontWeight: 700, textDecoration: "underline" }}>
+            {t("legal.privacyPolicy")}
+          </FooterLink>
         </LinkColumn>
       </FooterContent>
       <FooterBottom>

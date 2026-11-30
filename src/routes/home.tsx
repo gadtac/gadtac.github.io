@@ -98,7 +98,7 @@ const Arrow = styled.button`
 const PauseButton = styled.button`
   position: absolute;
   top: 12px;
-  right: 12px;
+  left: 12px;
   z-index: 1;
   padding: 8px 12px;
   border: 1px solid rgba(255, 255, 255, 0.5);

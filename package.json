@@ -159,6 +159,8 @@
     "regexpu-core": "^5.3.2",
     "regjsparser": "^0.9.1",
     "rehype-katex": "^7.0.1",
+    "rehype-raw": "^7.0.0",
+    "rehype-sanitize": "^6.0.0",
     "remark-breaks": "^4.0.0",
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",

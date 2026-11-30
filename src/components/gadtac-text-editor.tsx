@@ -8,8 +8,16 @@ import React, {
 import styled from "styled-components";
 import ReactMarkdown from "react-markdown";
 import remarkMath from "remark-math";
+import remarkGfm from "remark-gfm";
+import remarkBreaks from "remark-breaks";
 import rehypeKatex from "rehype-katex";
+import rehypeRaw from "rehype-raw";
+import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import "katex/dist/katex.min.css";
+import MarkdownToolbar, {
+  preparePreviewMarkdown,
+  type MarkdownPatcher,
+} from "./markdown-toolbar";
 import {
   collection,
   getDocs,
@@ -42,6 +50,11 @@ import EditorSettingsModal, {
   stripPearlMarkers,
 } from "./editor-settings-modal";
 import PearlMenuModal from "./pearl-menu-modal";
+
+const previewSanitizeSchema = {
+  ...defaultSchema,
+  tagNames: Array.from(new Set([...(defaultSchema.tagNames ?? []), "u", "hr", "br", "sub", "sup"])),
+};
 
 export const EditorPage = styled.div`
   display: flex;
@@ -213,6 +226,8 @@ export const DeleteIconButton = styled.button`
   }
 `;
 
+const EDITOR_LINE_HEIGHT = 1.75;
+
 const ContentWrapper = styled.div`
   display: flex;
   flex: 1 1 auto;
@@ -232,7 +247,7 @@ const HighlightOverlay = styled.div<{ $compact?: boolean }>`
   padding: ${(props) => (props.$compact ? "12px 16px" : "20px")};
   font-size: ${(props) => (props.$compact ? "18px" : "16px")};
   font-family: "Courier New", Courier, monospace;
-  line-height: 1.45;
+  line-height: ${EDITOR_LINE_HEIGHT};
   letter-spacing: 0;
   white-space: pre-wrap;
   word-wrap: break-word;
@@ -264,7 +279,7 @@ const PearlOverlay = styled(HighlightOverlay)`
     position: absolute;
     left: 0;
     top: 0;
-    line-height: 1.45;
+    line-height: ${EDITOR_LINE_HEIGHT};
     font-weight: 400;
     animation: pearlGloom 2.4s ease-in-out infinite;
     pointer-events: none;
@@ -316,7 +331,7 @@ const FieldBox = styled.textarea<{ $compact?: boolean }>`
   background-color: transparent;
   color: #ffffff;
   font-family: "Courier New", Courier, monospace;
-  line-height: 1.45;
+  line-height: ${EDITOR_LINE_HEIGHT};
   letter-spacing: 0;
   border-radius: ${(props) => (props.$compact ? "8px" : "10px")};
   box-sizing: border-box;
@@ -356,6 +371,7 @@ const PreviewBox = styled.div`
   background-color: rgb(0, 57, 32);
   color: #ffffff;
   font-size: 16px;
+  line-height: 1.85;
   border-radius: 10px;
   box-sizing: border-box;
 
@@ -363,10 +379,30 @@ const PreviewBox = styled.div`
     width: 100%;
   }
 
-  p { margin: 0 0 10px; }
-  h1, h2, h3, h4, h5, h6 { margin: 10px 0; font-weight: bold; }
-  ul, ol { margin: 10px 0; padding-left: 20px; }
-  li { margin-bottom: 5px; }
+  p { margin: 0 0 0.7em; line-height: 1.85; }
+  h1, h2, h3, h4, h5, h6 {
+    margin: 1em 0 0.45em;
+    font-weight: 800;
+    line-height: 1.3;
+    color: #fff;
+  }
+  h1 { font-size: 2em; }
+  h2 { font-size: 1.55em; }
+  h3 { font-size: 1.28em; }
+  h4 { font-size: 1.12em; }
+  h5, h6 { font-size: 1em; }
+  ul, ol {
+    margin: 0.35em 0 0.8em;
+    padding-left: 1.75em;
+  }
+  ul { list-style: disc outside; }
+  ol { list-style: decimal outside; }
+  ul ul, ol ul { list-style-type: circle; }
+  li {
+    display: list-item;
+    margin: 0.15em 0;
+  }
+  li::marker { color: #fff; }
   code {
     background-color: #333;
     color: #ffd700;
@@ -390,6 +426,45 @@ const PreviewBox = styled.div`
   }
   em, i { font-style: italic; }
   strong, b { font-weight: bold; }
+  u { text-decoration: underline; }
+  del, s { text-decoration: line-through; }
+  a { color: #7ec8ff; text-decoration: underline; }
+  hr {
+    display: block;
+    border: none;
+    border-top: 1px solid rgba(255, 255, 255, 0.38);
+    margin: 1.1em 0;
+    height: 0;
+  }
+  .md-table-wrap {
+    overflow-x: auto;
+    margin: 0.8em 0;
+  }
+  table {
+    display: table;
+    width: 100%;
+    min-width: 240px;
+    margin: 0;
+    border-collapse: collapse;
+  }
+  thead { display: table-header-group; }
+  tbody { display: table-row-group; }
+  tr { display: table-row; }
+  th, td {
+    display: table-cell;
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    padding: 6px 10px;
+    text-align: left;
+    font-size: inherit;
+    line-height: 1.45;
+  }
+  th {
+    font-weight: 700;
+    background: rgba(0, 0, 0, 0.28);
+  }
+  tr:nth-child(even) td {
+    background: rgba(255, 255, 255, 0.04);
+  }
 `;
 
 function scrollTextareaToOffset(textarea: HTMLTextAreaElement, offset: number) {
@@ -476,6 +551,7 @@ type GadtacTextEditorProps = {
   overlay?: React.ReactNode;
   children?: React.ReactNode;
   onSave?: () => Promise<boolean | void> | boolean | void;
+  onSaveAs?: () => Promise<boolean | void> | boolean | void;
   onExit?: () => Promise<void> | void;
   onNew?: () => void;
   onDelete?: () => void;
@@ -502,6 +578,7 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
       overlay,
       children,
       onSave,
+      onSaveAs,
       onExit,
       onNew,
       onDelete,
@@ -533,6 +610,7 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
     const onChangeRef = useRef(onChange);
     const extraOnChangeRef = useRef(extra?.onChange);
     const onSaveRef = useRef(onSave);
+    const onSaveAsRef = useRef(onSaveAs);
     const onExitRef = useRef(onExit);
     const onNewRef = useRef(onNew);
     const onDeleteRef = useRef(onDelete);
@@ -542,6 +620,7 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
     onChangeRef.current = onChange;
     extraOnChangeRef.current = extra?.onChange;
     onSaveRef.current = onSave;
+    onSaveAsRef.current = onSaveAs;
     onExitRef.current = onExit;
     onNewRef.current = onNew;
     onDeleteRef.current = onDelete;
@@ -792,6 +871,8 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
 
         if (boundAction === "save") {
           await onSaveRef.current?.();
+        } else if (boundAction === "saveAs") {
+          await onSaveAsRef.current?.();
         } else if (boundAction === "exit") {
           await onExitRef.current?.();
         } else if (boundAction === "new") {
@@ -820,9 +901,15 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
             if (slot === 0) await navigator.clipboard.writeText(selectedText);
           }
         } else if (boundAction === "paste") {
-          const clipboardText =
-            copyBuffersRef.current[slot] ||
-            (slot === 0 ? await navigator.clipboard.readText() : "");
+          let clipboardText = copyBuffersRef.current[slot] || "";
+          if (slot === 0) {
+            try {
+              const systemText = await navigator.clipboard.readText();
+              if (systemText !== "") clipboardText = systemText;
+            } catch {
+              // keep the in-editor buffer if the OS clipboard is unavailable
+            }
+          }
           if (!clipboardText) return;
           const start = activeTextarea.selectionStart;
           const end = activeTextarea.selectionEnd;
@@ -871,6 +958,35 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
             nextNewline === -1 ? activeTextarea.value.length : nextNewline + 1
           );
         }
+      };
+
+      const isOsClipboardShortcut = (actionId: string, slot: number, shortcut: string) =>
+        slot === 0 &&
+        ((actionId === "copy" && (shortcut === "Ctrl+C" || shortcut === "Meta+C")) ||
+          (actionId === "paste" && (shortcut === "Ctrl+V" || shortcut === "Meta+V")));
+
+      const dispatchShortcut = (
+        actionId: string,
+        slot: number,
+        shortcut: string,
+        event: KeyboardEvent
+      ) => {
+        if (isOsClipboardShortcut(actionId, slot, shortcut)) {
+          if (actionId === "copy" && isEditorField(document.activeElement)) {
+            const textarea = document.activeElement;
+            const selectedText = textarea.value.slice(
+              textarea.selectionStart,
+              textarea.selectionEnd
+            );
+            if (selectedText) copyBuffersRef.current[0] = selectedText;
+          }
+          clearCapture();
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        void executeAction(actionId, slot);
+        clearCapture();
       };
 
       const wrapSelection = (
@@ -964,14 +1080,14 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
             shortcut.startsWith(`${testCombo}+`)
           );
           if (hasLongerChord || matchedShortcut) {
-            event.preventDefault();
-            event.stopPropagation();
             addCapturedKey(getKeyToken(event));
             pendingPrefixKey = testCombo;
             pendingEvent = event;
             pendingAction = matchedShortcut?.actionId ?? pendingAction;
             pendingSlot = matchedShortcut?.slot ?? pendingSlot;
             if (hasLongerChord) {
+              event.preventDefault();
+              event.stopPropagation();
               waitForLongerChord();
               return;
             }
@@ -980,8 +1096,12 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
             pendingEvent = null;
             pendingAction = null;
             pendingSlot = 0;
-            void executeAction(matchedShortcut!.actionId, matchedShortcut!.slot);
-            clearCapture();
+            dispatchShortcut(
+              matchedShortcut!.actionId,
+              matchedShortcut!.slot,
+              matchedShortcut!.shortcut,
+              event
+            );
             return;
           }
           flushPendingKey();
@@ -1011,10 +1131,7 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
         }
 
         if (exactMatch) {
-          event.preventDefault();
-          event.stopPropagation();
-          void executeAction(exactMatch.actionId, exactMatch.slot);
-          clearCapture();
+          dispatchShortcut(exactMatch.actionId, exactMatch.slot, exactMatch.shortcut, event);
           return;
         }
 
@@ -1051,6 +1168,19 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
         clearCapture();
       };
     }, [editorSetting, showEditorSettingsModal, showPearlMenu, readOnly]);
+
+    const applyMarkdownPatch = (patcher: MarkdownPatcher) => {
+      if (readOnly) return;
+      const textarea = mainRef.current;
+      if (!textarea) return;
+      const patch = patcher(textarea.value, textarea.selectionStart, textarea.selectionEnd);
+      onChange(patch.text);
+      setTimeout(() => {
+        textarea.focus();
+        textarea.setSelectionRange(patch.start, patch.end);
+        syncOverlays(textarea, overlaysFor(textarea));
+      }, 0);
+    };
 
     const renderField = (
       compact: boolean,
@@ -1132,7 +1262,7 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
 
         <ActiveBar>
           <div>
-            Working Status:
+            {readOnly ? "Viewing Status:" : "Working Status:"}
             <ActiveBadge>{status}</ActiveBadge>
           </div>
           {statusAction}
@@ -1147,7 +1277,7 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
         />
 
         <EditorBody>
-       
+        {!readOnly && <MarkdownToolbar onApply={applyMarkdownPatch} />}
         <ContentWrapper>
           {renderField(
             false,
@@ -1160,31 +1290,23 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
             findTarget === "main"
           )}
           <PreviewBox>
-            {value.split("\n").map((line, i) =>
-              line.trim() === "" ? (
-                <br key={i} />
-              ) : (
-                <ReactMarkdown
-                  key={i}
-                  remarkPlugins={[remarkMath]}
-                  rehypePlugins={[rehypeKatex]}
-                  components={{
-                    p: ({ node, ...props }) => (
-                      <p {...props} style={{ whiteSpace: "pre-wrap", margin: 0 }} />
-                    ),
-                    div: ({ node, ...props }) => (
-                      <div {...props} style={{ whiteSpace: "pre-wrap", margin: 0 }} />
-                    ),
-                    pre: ({ node, ...props }) => (
-                      <pre {...props} style={{ whiteSpace: "pre-wrap", margin: 0 }} />
-                    ),
-                    br: () => <br />,
-                  }}
-                >
-                  {stripPearlMarkers(line)}
-                </ReactMarkdown>
-              )
-            )}
+            <ReactMarkdown
+              remarkPlugins={[remarkGfm, remarkBreaks, remarkMath]}
+              rehypePlugins={[
+                rehypeRaw,
+                [rehypeSanitize, previewSanitizeSchema],
+                rehypeKatex,
+              ]}
+              components={{
+                table: ({ children }) => (
+                  <div className="md-table-wrap">
+                    <table>{children}</table>
+                  </div>
+                ),
+              }}
+            >
+              {preparePreviewMarkdown(stripPearlMarkers(value)) || " "}
+            </ReactMarkdown>
           </PreviewBox>
         </ContentWrapper>
 

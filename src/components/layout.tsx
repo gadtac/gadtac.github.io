@@ -63,7 +63,7 @@ const Wrapper = styled.div`
   flex-direction: column;
   width: 100%;
   min-height: 100vh;
-  padding: 32px 40px;
+  padding: 32px 96px 32px 40px;
   box-sizing: border-box;
   overflow-x: hidden;
 `;

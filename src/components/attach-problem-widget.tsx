@@ -6,6 +6,8 @@ import { DIFFICULTY_COLORS } from "../game/difficulty";
 import {
   type AttachTab,
   type AttachableProblem,
+  loadAttachableCourses,
+  loadAttachableSets,
   loadCreatedLocalProblems,
   loadOfficialProblems,
   loadSolvedLocalProblems,
@@ -136,7 +138,7 @@ const Empty = styled.div`
   text-align: center;
 `;
 
-const TABS: AttachTab[] = ["solved", "search", "solvedLocal", "myLocal"];
+const TABS: AttachTab[] = ["solved", "search", "solvedLocal", "myLocal", "courses", "sets"];
 
 export default function AttachProblemWidget({
   onAttach,
@@ -200,6 +202,8 @@ export default function AttachProblemWidget({
         if (tab === "search") next = await loadOfficialProblems();
         else if (tab === "solved") next = await loadSolvedOfficialProblems(uid);
         else if (tab === "solvedLocal") next = await loadSolvedLocalProblems(uid);
+        else if (tab === "courses") next = await loadAttachableCourses(uid);
+        else if (tab === "sets") next = await loadAttachableSets(uid);
         else next = await loadCreatedLocalProblems(uid);
         if (alive) setItems(next);
       } catch (error) {
@@ -221,6 +225,8 @@ export default function AttachProblemWidget({
     if (value === "solved") return t("chat.attachSolved");
     if (value === "search") return t("chat.attachSearch");
     if (value === "solvedLocal") return t("chat.attachSolvedLocal");
+    if (value === "courses") return t("chat.attachCourses");
+    if (value === "sets") return t("chat.attachSets");
     return t("chat.attachMyLocal");
   };
 
@@ -266,15 +272,21 @@ export default function AttachProblemWidget({
                 >
                   <ResultTitle>
                     <span>
-                      {problem.kind === "gadtac" ? `${problem.number} - ${problem.title}` : problem.title}
+                      {problem.kind === "gadtac"
+                        ? `${problem.number} - ${problem.title}`
+                        : problem.title}
                     </span>
-                    <Difficulty $color={DIFFICULTY_COLORS[problem.difficulty] || "#fff"}>
-                      ({problem.difficulty})
-                    </Difficulty>
+                    {problem.difficulty ? (
+                      <Difficulty $color={DIFFICULTY_COLORS[problem.difficulty] || "#fff"}>
+                        ({problem.difficulty})
+                      </Difficulty>
+                    ) : null}
                   </ResultTitle>
-                  {problem.tags.length > 0 && (
+                  {(problem.meta || problem.tags.length > 0) && (
                     <ResultMeta>
-                      {t("chat.tags")}: {problem.tags.join(", ")}
+                      {problem.meta
+                        ? problem.meta
+                        : `${t("chat.tags")}: ${problem.tags.join(", ")}`}
                     </ResultMeta>
                   )}
                 </ResultButton>

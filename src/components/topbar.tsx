@@ -15,10 +15,11 @@ const TopBarContainer = styled.div`
   top: 0;
   left: 0;
   right: 0;
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content minmax(0, 1fr);
   align-items: center;
-  padding: 10px 20px;
+  column-gap: 8px;
+  padding: 0 16px;
   font-size: 18px;
   font-weight: bold;
   background-color: #2c3e50;
@@ -29,13 +30,20 @@ const TopBarContainer = styled.div`
   isolation: isolate;
 `;
 
+const LeftCluster = styled.div`
+  grid-column: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  overflow: visible;
+`;
+
 const ServerClock = styled.time`
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
+  grid-column: 2;
   display: flex;
   align-items: baseline;
+  justify-self: center;
+  z-index: 1;
   gap: 8px;
   padding: 5px 11px 4px;
   color: #ffd56a;
@@ -58,10 +66,10 @@ const ServerClock = styled.time`
   pointer-events: none;
 
   @media (max-width: 700px) {
-    gap: 6px;
+    gap: 4px;
     padding: 4px 8px 3px;
     font-size: 12px;
-    letter-spacing: 0.1em;
+    letter-spacing: 0.08em;
   }
 `;
 
@@ -121,6 +129,7 @@ const Logo = styled.img`
   height: 40px;
   width: auto;
   max-width: 120px;
+  flex-shrink: 0;
   cursor: pointer;
   transition: transform 0.2s;
   object-fit: contain;
@@ -132,9 +141,29 @@ const Logo = styled.img`
 
 const NavButtons = styled.div`
   display: flex;
-  gap: 10px;
+  flex-wrap: nowrap;
+  gap: 4px;
   position: relative;
-  margin-left: 20px;
+  margin-left: 12px;
+  min-width: 0;
+
+  @media (max-width: 1200px) {
+    display: none;
+  }
+`;
+
+const BurgerWrap = styled.div`
+  display: none;
+  position: relative;
+  margin-left: 8px;
+
+  @media (max-width: 1200px) {
+    display: inline-block;
+  }
+`;
+
+const BurgerMenu = styled(DropdownMenu)`
+  min-width: 220px;
 `;
 
 const TopBarButton = styled.button`
@@ -142,34 +171,20 @@ const TopBarButton = styled.button`
   background: transparent;
   color: white;
   border: none;
-  padding: 8px 20px;
+  padding: 8px 12px;
   font-size: 16px;
   font-weight: 600;
   border-radius: 6px;
   transition: all 0.2s;
   display: flex;
   align-items: center;
+  flex-shrink: 0;
+  white-space: nowrap;
+  line-height: 1;
   position: relative;
-
-  &:before {
-    content: '';
-    position: absolute;
-    top: -10px;
-    left: -10px;
-    right: -10px;
-    bottom: -10px;
-    background: transparent;
-    border-radius: 6px;
-    transition: all 0.2s;
-  }
 
   &:hover {
     background: #34495e;
-    transform: translateY(-2px);
-  }
-
-  &:active {
-    transform: translateY(0);
   }
 `;
 
@@ -201,9 +216,20 @@ const DropdownItem = styled.button`
 `;
 
 const StatsContainer = styled.div`
+  grid-column: 3;
+  min-width: 0;
   display: flex;
   align-items: center;
-  gap: 15px;
+  justify-content: flex-end;
+  gap: 8px;
+`;
+
+const StatPills = styled.div`
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-shrink: 0;
 `;
 
 const StatDisplay = styled.div`
@@ -215,11 +241,8 @@ const StatDisplay = styled.div`
   font-weight: 600;
   gap: 6px;
   height: 36px;
-  transition: transform 0.2s;
-
-  &:hover {
-    transform: scale(1.05);
-  }
+  flex-shrink: 0;
+  white-space: nowrap;
 `;
 
 const StatIcon = styled.span`
@@ -234,6 +257,19 @@ const CoinIcon = styled(StatIcon)`
 
 const HeartIcon = styled(StatIcon)`
   color: #ff4d4d;
+  line-height: 1;
+`;
+
+const HeartEmoji = styled.span`
+  font-family: "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif;
+  font-size: 16px;
+  line-height: 1;
+  color: initial;
+`;
+
+const HeartCount = styled.span`
+  font-variant-numeric: tabular-nums;
+  min-width: 1ch;
 `;
 
 const NotificationWrapper = styled.div`
@@ -440,8 +476,28 @@ export default function TopBar({
   const [unreadCount, setUnreadCount] = useState(0);
   const [showNotifications, setShowNotifications] = useState(false);
   const clockOrigin = useRef({ server: Date.now(), perf: performance.now() });
+  const barRef = useRef<HTMLDivElement>(null);
+  const statsRef = useRef<HTMLDivElement>(null);
+  const [barWidth, setBarWidth] = useState(
+    () => (typeof window === "undefined" ? 1400 : window.innerWidth)
+  );
+  const [statsWidth, setStatsWidth] = useState(480);
   const [clockMs, setClockMs] = useState(() => Date.now());
   const currentUser = auth.currentUser;
+
+  useEffect(() => {
+    const bar = barRef.current;
+    const stats = statsRef.current;
+    const apply = () => {
+      if (bar) setBarWidth(bar.clientWidth);
+      if (stats) setStatsWidth(stats.clientWidth);
+    };
+    apply();
+    const observer = new ResizeObserver(apply);
+    if (bar) observer.observe(bar);
+    if (stats) observer.observe(stats);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     const fontId = "gadtac-clock-font";
@@ -534,6 +590,7 @@ export default function TopBar({
       dropdownItems: [
         { label: t("nav.problems"), path: "/playground" },
         { label: t("nav.problemSets"), path: "/problem-sets" },
+        { label: t("nav.courses"), path: "/courses" },
         { label: t("nav.createLocal"), path: "/create-local-problem" },
         { label: t("nav.createGadtac"), path: "/create-problem" },
         { label: t("nav.challenges"), path: "/challenges" },
@@ -783,13 +840,25 @@ export default function TopBar({
     setOpenDropdownId(open ? id : null);
   };
 
+  const compactHearts = statsWidth < 340;
+  const hideClockZone = barWidth < 920;
+  const hideClock = barWidth < 560;
+
   const renderHearts = () => {
-    if (hearts === null) return "🤍🤍🤍🤍🤍";
+    const count = hearts ?? 0;
+    if (compactHearts) {
+      return (
+        <>
+          <HeartEmoji aria-hidden>❤️</HeartEmoji>
+          <HeartCount>{count}</HeartCount>
+        </>
+      );
+    }
 
     return Array(5)
       .fill(0)
       .map((_, i) => (
-        <HeartIcon key={i}>{i < hearts ? "❤️" : "🤍"}</HeartIcon>
+        <HeartIcon key={i}>{i < count ? "❤️" : "🤍"}</HeartIcon>
       ));
   };
 
@@ -800,35 +869,66 @@ export default function TopBar({
       .formatToParts(clockDate)
       .find((part) => part.type === "timeZoneName")?.value ?? "";
 
-  return (
-    <TopBarContainer>
-      <ServerClock dateTime={clockDate.toISOString()}>
-        <ClockDigits>
-          {padClock(clockDate.getHours())}
-          <ClockColon>:</ClockColon>
-          {padClock(clockDate.getMinutes())}
-          <ClockColon>:</ClockColon>
-          {padClock(clockDate.getSeconds())}
-        </ClockDigits>
-        {clockZone ? <ClockZone>{clockZone}</ClockZone> : null}
-      </ServerClock>
-      <div style={{ display: "flex", alignItems: "center" }}>
-        <Logo src={gadtacLogo} alt="Gadtac Logo" onClick={() => navigate(logoLink)} />
+  const renderNavItem = (item: TopBarNavButton) =>
+    item.dropdownItems ? (
+      <DropdownWrapper
+        key={item.key}
+        onMouseEnter={() => handleDropdownHover(item.key, true)}
+        onMouseLeave={() => handleDropdownHover(item.key, false)}
+      >
+        <TopBarButton>{item.label}</TopBarButton>
+        <DropdownMenu $visible={openDropdownId === item.key}>
+          {item.dropdownItems.map((dropdownItem) => (
+            <DropdownItem
+              key={dropdownItem.label}
+              onClick={() => {
+                if (dropdownItem.onClick) {
+                  dropdownItem.onClick();
+                } else if (dropdownItem.path) {
+                  navigate(dropdownItem.path);
+                }
+              }}
+            >
+              {dropdownItem.label}
+            </DropdownItem>
+          ))}
+        </DropdownMenu>
+      </DropdownWrapper>
+    ) : (
+      <TopBarButton
+        key={item.key}
+        onClick={() => {
+          if (item.onClick) {
+            item.onClick();
+          } else if (item.path) {
+            navigate(item.path);
+          }
+        }}
+      >
+        {item.label}
+      </TopBarButton>
+    );
 
-        <NavButtons>
-          {navItems.map((item) =>
-            item.dropdownItems ? (
-              <DropdownWrapper
-                key={item.key}
-                onMouseEnter={() => handleDropdownHover(item.key, true)}
-                onMouseLeave={() => handleDropdownHover(item.key, false)}
-              >
-                <TopBarButton>{item.label}</TopBarButton>
-                <DropdownMenu $visible={openDropdownId === item.key}>
-                  {item.dropdownItems.map((dropdownItem) => (
+  return (
+    <>
+    <TopBarContainer ref={barRef}>
+      <LeftCluster>
+        <Logo src={gadtacLogo} alt="Gadtac Logo" onClick={() => navigate(logoLink)} />
+        <BurgerWrap
+          onMouseEnter={() => handleDropdownHover("burger", true)}
+          onMouseLeave={() => handleDropdownHover("burger", false)}
+        >
+          <TopBarButton type="button" aria-label={t("nav.menu")}>
+            ☰
+          </TopBarButton>
+          <BurgerMenu $visible={openDropdownId === "burger"}>
+            {navItems.flatMap((item) =>
+              item.dropdownItems
+                ? item.dropdownItems.map((dropdownItem) => (
                     <DropdownItem
-                      key={dropdownItem.label}
+                      key={`${item.key}-${dropdownItem.label}`}
                       onClick={() => {
+                        setOpenDropdownId(null);
                         if (dropdownItem.onClick) {
                           dropdownItem.onClick();
                         } else if (dropdownItem.path) {
@@ -838,37 +938,52 @@ export default function TopBar({
                     >
                       {dropdownItem.label}
                     </DropdownItem>
-                  ))}
-                </DropdownMenu>
-              </DropdownWrapper>
-            ) : (
-              <TopBarButton
-                key={item.key}
-                onClick={() => {
-                  if (item.onClick) {
-                    item.onClick();
-                  } else if (item.path) {
-                    navigate(item.path);
-                  }
-                }}
-              >
-                {item.label}
-              </TopBarButton>
-            )
-          )}
-        </NavButtons>
-      </div>
+                  ))
+                : [
+                    <DropdownItem
+                      key={item.key}
+                      onClick={() => {
+                        setOpenDropdownId(null);
+                        if (item.onClick) {
+                          item.onClick();
+                        } else if (item.path) {
+                          navigate(item.path);
+                        }
+                      }}
+                    >
+                      {item.label}
+                    </DropdownItem>,
+                  ]
+            )}
+          </BurgerMenu>
+        </BurgerWrap>
+        <NavButtons>{navItems.map(renderNavItem)}</NavButtons>
+      </LeftCluster>
+      {!hideClock && (
+        <ServerClock dateTime={clockDate.toISOString()}>
+          <ClockDigits>
+            {padClock(clockDate.getHours())}
+            <ClockColon>:</ClockColon>
+            {padClock(clockDate.getMinutes())}
+            <ClockColon>:</ClockColon>
+            {padClock(clockDate.getSeconds())}
+          </ClockDigits>
+          {!hideClockZone && clockZone ? <ClockZone>{clockZone}</ClockZone> : null}
+        </ServerClock>
+      )}
 
-      <StatsContainer>
+      <StatsContainer ref={statsRef}>
         {showStats && (
-          <>
-            <StatDisplay>{renderHearts()}</StatDisplay>
+          <StatPills>
+            <StatDisplay title={`${hearts ?? 0}`}>
+              {renderHearts()}
+            </StatDisplay>
             <StatDisplay>
               <CoinIcon>🪙</CoinIcon>
               {(liveCoins ?? coinCount) !== null ? liveCoins ?? coinCount : t("common.loading")}
             </StatDisplay>
             <CoinShop />
-          </>
+          </StatPills>
         )}
         <NotificationWrapper>
           <NotificationButton onClick={handleBellToggle} title={t("notifications.title")}>
@@ -913,6 +1028,7 @@ export default function TopBar({
         </NotificationWrapper>
         {rightContent}
       </StatsContainer>
+    </TopBarContainer>
 
       <Menu>
         {menuItemList.map((item) => {
@@ -937,6 +1053,6 @@ export default function TopBar({
           );
         })}
       </Menu>
-    </TopBarContainer>
+    </>
   );
 }

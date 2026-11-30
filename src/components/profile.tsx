@@ -6,7 +6,11 @@ import { arrayUnion, collection, query, where, getDocs, updateDoc } from "fireba
 import { openOrCreateDirectMessage } from "../game/direct-message";
 import { updatePassword, reauthenticateWithCredential, EmailAuthProvider } from "firebase/auth";
 import SideMenu from "./sidemenu";
-import { getUserDocument as resolveUserDocument } from "../user-document";
+import {
+  getAuthUserDocument,
+  getUserDocument as resolveUserDocument,
+} from "../user-document";
+import { findUserDocByIdentifier } from "../game/find-user";
 import { DIFFICULTY_COLORS, displayDifficulty } from "../game/difficulty";
 import {
   BADGE_CATALOG,
@@ -50,6 +54,41 @@ type SolvedProblemSummary = {
 };
 
 type SolvedSort = "difficulty-sn" | "difficulty-ns" | "name-az" | "name-za" | "number-asc" | "number-desc";
+
+async function fetchSolvedProblemNames(numbers: number[]) {
+  if (numbers.length === 0) return [] as SolvedProblemSummary[];
+
+  try {
+    const problemsRef = collection(db, "problems");
+    const summaries: SolvedProblemSummary[] = [];
+    for (let i = 0; i < numbers.length; i += 10) {
+      const batch = numbers.slice(i, i + 10).filter(
+        (item) => typeof item === "number" && Number.isFinite(item)
+      );
+      if (batch.length === 0) continue;
+      const problemSnapshot = await getDocs(query(problemsRef, where("number", "in", batch)));
+      problemSnapshot.docs.forEach((entry) => {
+        const data = entry.data();
+        if (typeof data.number === "number") {
+          summaries.push({
+            number: data.number,
+            name: typeof data.name === "string" ? data.name : `#${data.number}`,
+            difficulty: displayDifficulty(data),
+          });
+        }
+      });
+    }
+    numbers.forEach((number) => {
+      if (!summaries.some((item) => item.number === number)) {
+        summaries.push({ number, name: `#${number}`, difficulty: "0" });
+      }
+    });
+    return summaries;
+  } catch (err) {
+    console.error("Error fetching solved problems:", err);
+    return [];
+  }
+}
 
 const BLACKBOARD_DIFFICULTY: Record<string, string> = {
   N: "ℕ",
@@ -416,7 +455,13 @@ const Profile = () => {
   const navigate = useNavigate();
   const { t } = useLanguage();
   const { uid } = useParams<{ uid?: string }>();
-  let decodedUID = decodeURIComponent(uid || "");
+  const decodedUID = (() => {
+    try {
+      return decodeURIComponent(uid || "");
+    } catch {
+      return uid || "";
+    }
+  })();
   const [userData, setUserData] = useState<UserData | null>(null); // Define type for userData
   usePageTitle(userData?.nickname);
   const [rating, setRating] = useState(0); // Default rating
@@ -461,95 +506,167 @@ const Profile = () => {
   }, [user]);
 
   useEffect(() => {
-    if (!auth.currentUser) {
-      navigate("/login"); // Redirect to login if user is not logged in
-    } else {
-      fetchUserData(); // Fetch user data based on email
-    }
-  }, [decodedUID, navigate]);
+    let cancelled = false;
 
-  // Fetch user data based on email
-  const fetchUserData = async () => {
-    try {
-      let emailToSearch = decodedUID;
-
-      // If no email is provided in the URL, use the current user's email
-      if (!emailToSearch) {
-        emailToSearch = auth.currentUser?.uid || "";
-        decodedUID = emailToSearch;
+    const snapshotExists = (
+      snapshot: Awaited<ReturnType<typeof resolveUserDocument>> | Awaited<ReturnType<typeof findUserDocByIdentifier>>
+    ) => {
+      if (!snapshot) return false;
+      try {
+        return typeof snapshot.exists === "function" ? snapshot.exists() : Boolean(snapshot.exists);
+      } catch {
+        return false;
       }
+    };
 
-      // If no email is found, show an error
-      if (!emailToSearch) {
-        setError("No email provided");
-        setLoading(false);
-        return;
+    const loadProfileDoc = async (key: string) => {
+      try {
+        const direct = await resolveUserDocument(key);
+        if (snapshotExists(direct)) return direct;
+      } catch (error) {
+        console.error("Error resolving user document:", error);
       }
-
-      const userDoc = await resolveUserDocument(emailToSearch);
-
-      if (!userDoc) {
-        setError(t("account.deletedProfile"));
-        setLoading(false);
-        return;
+      try {
+        const found = await findUserDocByIdentifier(key);
+        if (snapshotExists(found)) return found;
+      } catch (error) {
+        console.error("Error finding user document:", error);
       }
+      return null;
+    };
 
-      const userData = userDoc.data() as UserData;
-      const isOwnProfile = auth.currentUser?.uid === userDoc.id || auth.currentUser?.uid === userData.id;
-      let progress = null;
-      if (isOwnProfile) {
+    const fetchUserData = async () => {
+      try {
+        await auth.authStateReady();
+        const current = auth.currentUser;
+        if (!current) {
+          navigate("/login");
+          return;
+        }
+
+        const emailToSearch = decodedUID || current.uid;
+        if (!emailToSearch) {
+          if (!cancelled) {
+            setError("No email provided");
+            setLoading(false);
+          }
+          return;
+        }
+
+        const viewingOwn =
+          !decodedUID ||
+          decodedUID === current.uid ||
+          decodedUID.toLowerCase() === (current.email || "").toLowerCase();
+
+        let userDoc = viewingOwn
+          ? await getAuthUserDocument(current)
+          : await loadProfileDoc(emailToSearch);
+        if (!userDoc) {
+          await new Promise((resolve) => window.setTimeout(resolve, 250));
+          userDoc = viewingOwn
+            ? await getAuthUserDocument(current)
+            : await loadProfileDoc(emailToSearch);
+        }
+
+        if (!userDoc) {
+          if (!cancelled) {
+            setError(
+              viewingOwn ? t("account.profileLoadError") : t("account.deletedProfile")
+            );
+            setLoading(false);
+          }
+          return;
+        }
+
+        const rawData = userDoc.data() || {};
+        const loaded = rawData as UserData;
+        const profileUid = loaded.id || userDoc.id;
+        const isOwnProfile = current.uid === userDoc.id || current.uid === profileUid;
+        let progress = null;
+        if (isOwnProfile) {
+          try {
+            progress = await syncUserProgress(profileUid, { force: true });
+          } catch (syncError) {
+            console.error("Error syncing rating and badges:", syncError);
+          }
+        }
+        const solved = Array.isArray(loaded.solvedProblems)
+          ? loaded.solvedProblems.filter(
+              (item): item is number => typeof item === "number" && Number.isFinite(item)
+            )
+          : [];
+        let summaries: SolvedProblemSummary[] = [];
         try {
-          progress = await syncUserProgress(userDoc.id, { force: true });
-        } catch (syncError) {
-          console.error("Error syncing rating and badges:", syncError);
+          summaries = await fetchSolvedProblemNames(solved);
+        } catch (solvedError) {
+          console.error("Error fetching solved problems:", solvedError);
+        }
+        const createdCount =
+          typeof progress?.createdProblemCount === "number"
+            ? progress.createdProblemCount
+            : typeof loaded.createdProblemCount === "number"
+              ? loaded.createdProblemCount
+              : 0;
+        const contributionCount =
+          typeof progress?.contributionCount === "number"
+            ? progress.contributionCount
+            : typeof loaded.contributionCount === "number"
+              ? loaded.contributionCount
+              : 0;
+        const breakdown = progress ?? computeRating({
+          difficulties: summaries.map((item) => item.difficulty || "0"),
+          solvedCount: solved.length,
+          createdCount,
+          contributionCount,
+        });
+        const streak =
+          typeof progress?.streak === "number"
+            ? progress.streak
+            : typeof loaded.streak === "number"
+              ? loaded.streak
+              : 0;
+        const nextBadges = earnedBadgeIds(solved.length, streak);
+
+        if (cancelled) return;
+        setRating(breakdown.rating);
+        setRatingColor(colorForRating(breakdown.rating));
+        setRatingStatus(statusForRating(breakdown.rating));
+        setBadgeIds(nextBadges);
+        setUserData({ ...loaded, id: profileUid });
+        setSolvedProblems(summaries);
+        if (!isOwnProfile) {
+          try {
+            const me = await resolveUserDocument(current.uid);
+            const mine = me?.data();
+            const friends: string[] = Array.isArray(mine?.friends) ? mine.friends : [];
+            const sent: string[] = Array.isArray(mine?.sentFriendRequests) ? mine.sentFriendRequests : [];
+            setAreFriends(friends.includes(profileUid));
+            setFriendRequestPending(sent.includes(profileUid));
+          } catch (socialError) {
+            console.error("Error loading friend state:", socialError);
+            setAreFriends(false);
+            setFriendRequestPending(false);
+          }
+        } else {
+          setAreFriends(false);
+          setFriendRequestPending(false);
+        }
+        setError("");
+        setLoading(false);
+      } catch (error) {
+        console.error("Error fetching user data:", error);
+        if (!cancelled) {
+          setError(t("account.profileLoadError"));
+          setLoading(false);
         }
       }
-      const solved = (userData.solvedProblems || []).filter(
-        (item): item is number => typeof item === "number" && Number.isFinite(item)
-      );
-      const summaries = await fetchSolvedProblemNames(solved);
-      const createdCount = progress?.createdProblemCount ?? userData.createdProblemCount ?? 0;
-      const contributionCount = progress?.contributionCount ?? userData.contributionCount ?? 0;
-      const breakdown = progress ?? computeRating({
-        difficulties: summaries.map((item) => item.difficulty),
-        solvedCount: solved.length,
-        createdCount,
-        contributionCount,
-      });
-      const nextBadges = earnedBadgeIds(
-        solved.length,
-        progress?.streak ?? userData.streak ?? 0
-      );
+    };
 
-      setRating(breakdown.rating);
-      determineRatingColorAndStatus(breakdown.rating);
-      setBadgeIds(nextBadges);
-      setUserData(userData);
-      setSolvedProblems(summaries);
-      const profileUid = userData.id || userDoc.id;
-      if (auth.currentUser && !isOwnProfile) {
-        const me = await resolveUserDocument(auth.currentUser.uid);
-        const mine = me?.data();
-        const friends: string[] = Array.isArray(mine?.friends) ? mine.friends : [];
-        const sent: string[] = Array.isArray(mine?.sentFriendRequests) ? mine.sentFriendRequests : [];
-        setAreFriends(friends.includes(profileUid));
-        setFriendRequestPending(sent.includes(profileUid));
-      } else {
-        setAreFriends(false);
-        setFriendRequestPending(false);
-      }
-      setLoading(false);
-    } catch (error) {
-      console.error("Error fetching user data:", error);
-      setError("An error occurred while fetching user data");
-      setLoading(false);
-    }
-  };
-
-  const determineRatingColorAndStatus = (value: number) => {
-    setRatingColor(colorForRating(value));
-    setRatingStatus(statusForRating(value));
-  };
+    void fetchUserData();
+    return () => {
+      cancelled = true;
+    };
+  }, [decodedUID, navigate, t]);
 
   // Handle nickname change
   const handleNicknameChange = async (e: React.FormEvent) => {
@@ -581,41 +698,6 @@ const Profile = () => {
   };
   
   
-
-  const fetchSolvedProblemNames = async (numbers: number[]) => {
-    if (numbers.length === 0) return [] as SolvedProblemSummary[];
-
-    try {
-      const problemsRef = collection(db, "problems");
-      const summaries: SolvedProblemSummary[] = [];
-      for (let i = 0; i < numbers.length; i += 10) {
-        const batch = numbers.slice(i, i + 10).filter(
-          (item) => typeof item === "number" && Number.isFinite(item)
-        );
-        if (batch.length === 0) continue;
-        const problemSnapshot = await getDocs(query(problemsRef, where("number", "in", batch)));
-        problemSnapshot.docs.forEach((entry) => {
-          const data = entry.data();
-          if (typeof data.number === "number") {
-            summaries.push({
-              number: data.number,
-              name: typeof data.name === "string" ? data.name : `#${data.number}`,
-              difficulty: displayDifficulty(data),
-            });
-          }
-        });
-      }
-      numbers.forEach((number) => {
-        if (!summaries.some((item) => item.number === number)) {
-          summaries.push({ number, name: `#${number}`, difficulty: "0" });
-        }
-      });
-      return summaries;
-    } catch (err) {
-      console.error("Error fetching solved problems:", err);
-      return [];
-    }
-  };
 
   // Handle password change
   const handlePasswordChange = async (e: React.FormEvent) => {
@@ -656,7 +738,7 @@ const Profile = () => {
     return next;
   }, [solvedProblems, solvedSort]);
 
-  const viewingUid = decodeURIComponent(uid || "") || user?.uid || "";
+  const viewingUid = decodedUID || user?.uid || "";
   const isOwnProfile = Boolean(
     user && (user.uid === viewingUid || user.uid === userData?.id)
   );

@@ -156,6 +156,11 @@ async function clientSidePurge(uid: string) {
   );
   await updateMatching(problemSets.docs, { ownerName: NAMELESS_SCHOLAR });
 
+  const courses = await getDocs(
+    query(collection(db, "courses"), where("ownerUID", "==", uid))
+  );
+  await updateMatching(courses.docs, { ownerName: NAMELESS_SCHOLAR });
+
   const epsilons = await getDocs(
     query(collection(db, "epsilons"), where("authorUID", "==", uid))
   );

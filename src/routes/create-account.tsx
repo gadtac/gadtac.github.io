@@ -6,7 +6,8 @@ import {
 } from "firebase/auth";
 import { collection, doc, serverTimestamp, query, where, getDocs, setDoc, updateDoc } from "firebase/firestore";
 import { auth, db } from "../firebase.ts";
-import { useLanguage, usesKoreanLegalNotice } from "../language";
+import { useLanguage } from "../language";
+import { usesKoreanLegalNotice } from "../language-legal";
 import {
   Form,
   Error,
@@ -17,6 +18,7 @@ import {
 } from "../components/auth-components.ts";
 import GithubButton from "../components/github-btn.tsx";
 import { AffiliationFields } from "../components/affiliation-fields";
+import { LegalConsentFields } from "../components/legal-consent-fields";
 import { normalizeAffiliationList } from "../game/profile-info";
 import styled from "styled-components";
 
@@ -33,26 +35,6 @@ const ExtraFields = styled.div`
   display: grid;
   gap: 12px;
   color: white;
-`;
-
-const LegalFields = styled.div`
-  display: grid;
-  gap: 8px;
-  padding: 12px;
-  color: #dce5ee;
-  background: #111b26;
-  border: 1px solid #40505f;
-  border-radius: 8px;
-  font-size: 13px;
-  line-height: 1.5;
-
-  p {
-    margin: 0;
-  }
-
-  a {
-    color: #9dc5e8;
-  }
 `;
 
 export default function CreateAccount() {
@@ -225,6 +207,7 @@ export default function CreateAccount() {
         </CheckRow>
         <ExtraFields>
           <AffiliationFields
+            stacked
             schools={schools}
             workplaces={workplaces}
             onSchoolsChange={setSchools}
@@ -232,30 +215,12 @@ export default function CreateAccount() {
           />
         </ExtraFields>
         {showKoreanLegalNotice && (
-          <LegalFields>
-            <p>
-              {t("legal.readPolicy")}{" "}
-              <Link to="/privacy-policy">{t("legal.privacyPolicy")}</Link>
-            </p>
-            <CheckRow>
-              <input
-                type="checkbox"
-                required
-                checked={privacyAcknowledged}
-                onChange={(event) => setPrivacyAcknowledged(event.target.checked)}
-              />
-              {t("legal.privacyAcknowledgement")}
-            </CheckRow>
-            <CheckRow>
-              <input
-                type="checkbox"
-                required
-                checked={ageConfirmed}
-                onChange={(event) => setAgeConfirmed(event.target.checked)}
-              />
-              {t("legal.ageConfirmation")}
-            </CheckRow>
-          </LegalFields>
+          <LegalConsentFields
+            privacyAcknowledged={privacyAcknowledged}
+            ageConfirmed={ageConfirmed}
+            onPrivacyChange={setPrivacyAcknowledged}
+            onAgeChange={setAgeConfirmed}
+          />
         )}
         <Input
           type="submit"
@@ -269,6 +234,8 @@ export default function CreateAccount() {
       </Switcher>
       <GithubButton
         disabled={showKoreanLegalNotice && (!privacyAcknowledged || !ageConfirmed)}
+        legalAccepted={!showKoreanLegalNotice || (privacyAcknowledged && ageConfirmed)}
+        profile={{ nickname, showEmail, language, schools, workplaces }}
       />
     </Wrapper>
   );

@@ -14,7 +14,14 @@ import {
   deleteField,
 } from "firebase/firestore";
 import { getAuth, onAuthStateChanged, User } from "firebase/auth";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useLanguage } from "../language";
+import {
+  claimEditAccess,
+  copyText,
+  getOrCreateEditToken,
+  hasEditAccess,
+} from "../game/edit-share";
 import { usePageTitle } from "../page-title";
 import { normalizeProblemTags } from "../game/problem-tags";
 import {
@@ -36,6 +43,7 @@ import GadtacTextEditor, {
   ProjectTitleClickable,
   type GadtacTextEditorHandle,
 } from "./gadtac-text-editor";
+import { useCtrlPressed } from "./use-ctrl-pressed";
 
 const difficulties = ["0", "N", "Z", "Q", "R", "C", "H", "O", "S"] as const;
 const answerTypes = ["str", "dig3", "dig5", "dig7", "latex"] as const;
@@ -199,6 +207,9 @@ function generateNextTitle(baseTitle: string, existingTitles: string[]): string 
 
 export default function CreateLocalProblem() {
   const { t } = useLanguage();
+  const navigate = useNavigate();
+  const { projectId: routeProjectId } = useParams<{ projectId?: string }>();
+  const [searchParams] = useSearchParams();
   const [user, setUser] = useState<User | null>(null);
   const [title, setTitle] = useState("");
   usePageTitle(title);
@@ -211,30 +222,22 @@ export default function CreateLocalProblem() {
   const [suggestedTitle, setSuggestedTitle] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [isCtrlPressed, setIsCtrlPressed] = useState(false);
+  const isCtrlPressed = useCtrlPressed();
   const [allowUseInProblemSets, setAllowUseInProblemSets] = useState(false);
   const [difficulty, setDifficulty] = useState("0");
   const [tags, setTags] = useState<string[]>([]);
   const [answerType, setAnswerType] = useState<AnswerType>("str");
   const [latexVariables, setLatexVariables] = useState("x, y");
   const [latexConstants, setLatexConstants] = useState(formatConstantMap(DEFAULT_LATEX_CONSTANTS));
+  const [readonly, setReadonly] = useState(false);
+  const [canShare, setCanShare] = useState(false);
   const editorRef = useRef<GadtacTextEditorHandle>(null);
 
   useEffect(() => {
     const auth = getAuth();
     const unsubscribe = onAuthStateChanged(auth, setUser);
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Control") setIsCtrlPressed(true);
-    };
-    const onKeyUp = (event: KeyboardEvent) => {
-      if (event.key === "Control") setIsCtrlPressed(false);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("keyup", onKeyUp);
     return () => {
       unsubscribe();
-      window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("keyup", onKeyUp);
     };
   }, []);
 
@@ -251,7 +254,10 @@ export default function CreateLocalProblem() {
     setLatexConstants(formatConstantMap(DEFAULT_LATEX_CONSTANTS));
     setSuggestedTitle(null);
     setError("");
+    setReadonly(false);
+    setCanShare(false);
     editorRef.current?.closeFind();
+    if (routeProjectId) navigate("/create-local-problem");
   };
 
   const loadProjects = async () => {
@@ -315,11 +321,12 @@ export default function CreateLocalProblem() {
     if (nextDigitCount) setAnswer(digitsForType(answer, nextDigitCount));
   };
 
-  const handleSave = async (): Promise<boolean> => {
+  const handleSave = async (asNew = false): Promise<boolean> => {
     if (!user) {
       alert("Login required.");
       return false;
     }
+    if (readonly) return false;
     if (!title.trim()) {
       alert("Please enter a title.");
       return false;
@@ -342,37 +349,50 @@ export default function CreateLocalProblem() {
       latexConstantsMap = parseConstantMap(latexConstants);
     }
 
-    const trimmedTitle = title.trim();
-    const duplicateSnap = await getDocs(
-      query(
-        collection(db, "localProblems"),
-        where("ownerId", "==", user.uid),
-        where("title", "==", trimmedTitle)
-      )
-    );
-    const hasDuplicate = duplicateSnap.docs.some((docSnap) => docSnap.id !== currentProjectId);
-    if (hasDuplicate) {
-      const fetchedProjects = await loadProjects();
-      setSuggestedTitle(generateNextTitle(trimmedTitle, fetchedProjects.map((item) => item.title)));
-      return false;
+    let trimmedTitle = title.trim();
+    if (asNew || !currentProjectId || canShare) {
+      const duplicateSnap = await getDocs(
+        query(
+          collection(db, "localProblems"),
+          where("ownerId", "==", user.uid),
+          where("title", "==", trimmedTitle)
+        )
+      );
+      const hasDuplicate = duplicateSnap.docs.some(
+        (docSnap) => asNew || docSnap.id !== currentProjectId
+      );
+      if (hasDuplicate) {
+        const fetchedProjects = await loadProjects();
+        const nextTitle = generateNextTitle(
+          trimmedTitle,
+          fetchedProjects.map((item) => item.title)
+        );
+        if (asNew) {
+          trimmedTitle = nextTitle;
+          setTitle(nextTitle);
+        } else {
+          setSuggestedTitle(nextTitle);
+          return false;
+        }
+      }
     }
 
     setSuggestedTitle(null);
-    const isNewProject = !currentProjectId;
-    const ref = currentProjectId
-      ? doc(db, "localProblems", currentProjectId)
-      : doc(collection(db, "localProblems"));
+    const isNewProject = asNew || !currentProjectId;
+    const ref = isNewProject
+      ? doc(collection(db, "localProblems"))
+      : doc(db, "localProblems", currentProjectId as string);
     const data: Record<string, unknown> = {
       title: trimmedTitle,
       context: input,
       answer: answer.trim(),
-      ownerId: user.uid,
       allowUseInProblemSets,
       difficulty,
       tags: normalizeProblemTags(tags),
       answerType,
       timestamp: serverTimestamp(),
     };
+    if (isNewProject) data.ownerId = user.uid;
     if (answerType === "latex") {
       data.latexVariables = latexVariablesList;
       data.latexConstants = latexConstantsMap;
@@ -393,7 +413,10 @@ export default function CreateLocalProblem() {
       setError("");
       await setDoc(ref, data, { merge: true });
       setCurrentProjectId(ref.id);
+      setCanShare(true);
+      setReadonly(false);
       await loadProjects();
+      if (isNewProject) navigate(`/create-local-problem/${ref.id}`);
       return true;
     } catch (err) {
       const message = err instanceof Error ? err.message : JSON.stringify(err);
@@ -405,8 +428,12 @@ export default function CreateLocalProblem() {
     }
   };
 
-  const handleSaveAndExitOrExit = async () => {
-    if (isCtrlPressed) {
+  const handleSaveAndExitOrExit = async (skipSave = isCtrlPressed) => {
+    if (readonly) {
+      resetToNewProject();
+      return;
+    }
+    if (skipSave) {
       if (
         window.confirm(
           "Are you sure you want to exit without saving? Unsaved changes will be lost."
@@ -427,12 +454,29 @@ export default function CreateLocalProblem() {
     try {
       setError("");
       setSuggestedTitle(null);
+      const uid = user?.uid;
       const docSnap = await getDoc(doc(db, "localProblems", projectId));
       if (!docSnap.exists()) {
         alert("Project not found.");
         return;
       }
       const data = docSnap.data();
+      const isOwner = uid != null && data.ownerId === uid;
+      const editToken = searchParams.get("edit");
+      let canWrite = isOwner;
+      if (uid && !canWrite && editToken) {
+        try {
+          await claimEditAccess("localProblems", projectId, uid, editToken);
+          canWrite = true;
+        } catch (claimError) {
+          console.error(claimError);
+        }
+      }
+      if (uid && !canWrite) {
+        canWrite = await hasEditAccess("localProblems", projectId, uid);
+      }
+      setCanShare(isOwner);
+      setReadonly(!canWrite);
       setTitle(data.title || "");
       setInput(data.context || "");
       setAllowUseInProblemSets(data.allowUseInProblemSets === true);
@@ -456,6 +500,9 @@ export default function CreateLocalProblem() {
       setCurrentProjectId(projectId);
       setShowList(false);
       editorRef.current?.closeFind();
+      if (routeProjectId !== projectId) {
+        navigate(`/create-local-problem/${projectId}${editToken ? `?edit=${editToken}` : ""}`);
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : JSON.stringify(err);
       setError(message);
@@ -484,22 +531,43 @@ export default function CreateLocalProblem() {
     }
   };
 
-  const handleCopyShareLink = async () => {
+  const handleCopyViewLink = async () => {
     if (!currentProjectId) {
       alert("No active project loaded to share.");
       return;
     }
-    const saved = await handleSave();
-    if (!saved) return;
-
     const link = `${window.location.origin}/view-local-problem/${encodeURIComponent(currentProjectId)}`;
     try {
-      await navigator.clipboard.writeText(link);
-      alert(`Copied project link:\n${link}`);
+      await copyText(link);
+      alert("Copied view link.");
     } catch {
       alert("Failed to copy link.");
     }
   };
+
+  const handleCopyEditLink = async () => {
+    if (!currentProjectId) {
+      alert("No active project loaded to share.");
+      return;
+    }
+    if (!readonly) {
+      const saved = await handleSave();
+      if (!saved) return;
+    }
+    try {
+      const token = await getOrCreateEditToken("localProblems", currentProjectId);
+      const link = `${window.location.origin}/create-local-problem/${encodeURIComponent(currentProjectId)}?edit=${token}`;
+      await copyText(link);
+      alert("Copied edit link.");
+    } catch (copyError) {
+      alert(copyError instanceof Error ? copyError.message : "Failed to copy link.");
+    }
+  };
+
+  useEffect(() => {
+    if (!user || !routeProjectId) return;
+    void handleLoadProject(routeProjectId);
+  }, [user, routeProjectId, searchParams]);
 
   const formatError = getAnswerFormatError();
   const digitCount = digitCountFor(answerType);
@@ -510,7 +578,12 @@ export default function CreateLocalProblem() {
       <GadtacTextEditor
         ref={editorRef}
         user={user}
-        status={currentProjectId ? `Editing "${currentProjectId}"` : "New Unsaved Project"}
+        status={
+          currentProjectId
+            ? `${readonly ? "Viewing" : "Editing"} "${title.trim() || currentProjectId}"`
+            : "New Unsaved Project"
+        }
+        readOnly={readonly}
         statusAction={
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             {user && (
@@ -565,14 +638,27 @@ export default function CreateLocalProblem() {
         value={input}
         onChange={setInput}
         placeholder="Write your problem here..."
-        onSave={async () => {
-          const success = await handleSave();
-          if (success) alert("Project saved successfully!");
-          return success;
-        }}
+        onSave={
+          readonly
+            ? undefined
+            : async () => {
+                const success = await handleSave();
+                if (success) alert("Project saved successfully!");
+                return success;
+              }
+        }
+        onSaveAs={
+          readonly
+            ? undefined
+            : async () => {
+                const success = await handleSave(true);
+                if (success) alert("Saved as a new project.");
+                return success;
+              }
+        }
         onExit={handleSaveAndExitOrExit}
         onNew={resetToNewProject}
-        onDelete={currentProjectId ? () => deleteProjectById(currentProjectId) : undefined}
+        onDelete={currentProjectId && canShare ? () => deleteProjectById(currentProjectId) : undefined}
         overlay={
           showList ? (
             <>
@@ -592,8 +678,8 @@ export default function CreateLocalProblem() {
                     <ProjectListItem key={project.id}>
                       <ProjectTitleClickable
                         onClick={() => {
-                          void handleLoadProject(project.id);
                           setShowList(false);
+                          navigate(`/create-local-problem/${project.id}`);
                         }}
                       >
                         {project.title}
@@ -615,30 +701,23 @@ export default function CreateLocalProblem() {
         }
         toolbar={
           <>
-            <Button
-              onClick={async () => {
-                const success = await handleSave();
-                if (success) alert("Project saved successfully!");
-              }}
-              disabled={loading || !user || Boolean(formatError)}
-            >
-              {loading ? "Saving..." : "Save Project"}
-            </Button>
+            {!readonly && (
+              <Button
+                onClick={async () => {
+                  const success = await handleSave();
+                  if (success) alert("Project saved successfully!");
+                }}
+                disabled={loading || !user || Boolean(formatError)}
+              >
+                {loading ? "Saving..." : "Save Project"}
+              </Button>
+            )}
             <Button
               warning={isCtrlPressed}
-              onClick={handleSaveAndExitOrExit}
-              disabled={loading || (!isCtrlPressed && (!user || Boolean(formatError)))}
+              onClick={(event) => void handleSaveAndExitOrExit(event.ctrlKey)}
+              disabled={loading || (!isCtrlPressed && !readonly && (!user || Boolean(formatError)))}
             >
-              {isCtrlPressed ? "Exit without saving" : "Save and exit"}
-            </Button>
-            <Button
-              onClick={() => {
-                const next = !showList;
-                setShowList(next);
-                if (next) void loadProjects();
-              }}
-            >
-              {showList ? "Hide My Projects" : "View My Projects"}
+              {readonly ? "Exit" : isCtrlPressed ? "Exit without saving" : "Save and exit"}
             </Button>
           </>
         }
@@ -649,7 +728,7 @@ export default function CreateLocalProblem() {
               {t("localProblem.answerType")}
               <Select
                 value={answerType}
-                disabled={loading || !user}
+                disabled={loading || !user || readonly}
                 onChange={(event) => handleAnswerTypeChange(event.target.value as AnswerType)}
               >
                 {answerTypes.map((type) => (
@@ -663,7 +742,7 @@ export default function CreateLocalProblem() {
               {t("localProblem.answer")}
               <TextInput
                 value={answer}
-                disabled={loading || !user}
+                disabled={loading || !user || readonly}
                 inputMode={digitCount ? "numeric" : "text"}
                 maxLength={digitCount ?? undefined}
                 onChange={(event) => {
@@ -709,7 +788,7 @@ export default function CreateLocalProblem() {
             {t("localProblem.difficulty")}
             <Select
               value={difficulty}
-              disabled={loading || !user}
+              disabled={loading || !user || readonly}
               onChange={(event) => setDifficulty(event.target.value)}
             >
               {difficulties.map((value) => (
@@ -729,14 +808,15 @@ export default function CreateLocalProblem() {
             <input
               type="checkbox"
               checked={allowUseInProblemSets}
-              disabled={loading || !user}
+              disabled={loading || !user || readonly}
               onChange={(event) => setAllowUseInProblemSets(event.target.checked)}
             />
             {t("localProblem.allowUseInProblemSets")}
           </SharingSetting>
-          {currentProjectId && (
+          {currentProjectId && canShare && (
             <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
-              <Button onClick={handleCopyShareLink}>Copy Share Link</Button>
+              <Button onClick={() => void handleCopyViewLink()}>Copy view link</Button>
+              <Button onClick={() => void handleCopyEditLink()}>Copy edit link</Button>
               <Button
                 danger
                 onClick={(event) => {

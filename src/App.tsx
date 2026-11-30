@@ -18,6 +18,8 @@ import MyPreprintsPage from "./components/mypreprints";
 import GadtacGlobal from "./components/gadtac-global";
 import Playground from "./components/playground";
 import ProblemSets from "./components/problem-sets";
+import Courses from "./components/courses";
+import CoursePage from "./components/course";
 import Monoids from "./components/monoid";
 import CreateLocalProblem from "./components/create-local-problem";
 import ViewProblem from "./components/view-local-problem";
@@ -37,6 +39,7 @@ import GammaArticle from "./components/gamma-article";
 import GammaChat from "./components/gamma-chat";
 import Admin from "./components/admin";
 import AdminContests from "./components/admin-contests";
+import CreateContest from "./components/create-contest";
 import ScrollBar from "./components/scroll-bar";
 import SiteFooter from "./components/site-footer";
 import ContentPage from "./routes/content-page";
@@ -76,6 +79,11 @@ const router = createBrowserRouter([
   { path: "/bonfire", element: protectedAppPage(<Bonfire />) },
   { path: "/admin", element: protectedPage(<Admin />) },
   { path: "/admin/contests", element: protectedPage(<AdminContests />) },
+  { path: "/create-contest", element: protectedPage(<CreateContest />) },
+  {
+    path: "/gammas/:gammaId/create-contest",
+    element: protectedPage(<CreateContest />),
+  },
   {
     path: "/announcements/:pageId",
     element: protectedPage(<ContentPage kind="announcement" />),
@@ -107,6 +115,8 @@ const router = createBrowserRouter([
   },
   { path: "/playground", element: protectedPage(<Playground />) },
   { path: "/problem-sets", element: protectedPage(<ProblemSets />) },
+  { path: "/courses", element: protectedPage(<Courses />) },
+  { path: "/courses/:courseId", element: protectedPage(<CoursePage />) },
   { path: "/problems/:number", element: protectedPage(<Problems />) },
   {
     path: "/problems/:number/edit",
@@ -118,7 +128,7 @@ const router = createBrowserRouter([
     element: protectedPage(<ViewProblem />),
   },
   {
-    path: "/create-local-problem",
+    path: "/create-local-problem/:projectId?",
     element: protectedPage(<CreateLocalProblem />),
   },
   {
@@ -169,6 +179,12 @@ const GlobalStyles = createGlobalStyle`
     color:white;
      font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, 'Open Sans', 'Helvetica Neue', sans-serif;
      padding-top: 60px;
+  }
+  a[href="/privacy-policy"],
+  a[href$="/privacy-policy"] {
+    font-weight: 700 !important;
+    text-decoration: underline !important;
+    text-underline-offset: 3px;
   }
 `;
 

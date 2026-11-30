@@ -1,7 +1,7 @@
 import { useNavigate } from "react-router-dom";
 import styled from "styled-components";
 import { useState, useEffect } from "react";
-import { collection, getDocs, query, where } from "firebase/firestore";
+import { collection, doc, getDoc, getDocs, query, serverTimestamp, updateDoc, where } from "firebase/firestore";
 import { db, auth } from "../firebase";
 import SideMenu from "./sidemenu";
 import { useLanguage } from "../language";
@@ -125,7 +125,9 @@ export default function Contests() {
     problemReviewers: string[];
     problemWriters: string[];
     startTimestamp: Date;
-    registered: { id: string; score: number }[]; // ✅ 여기를 추가
+    endTimestamp: Date;
+    timingMode: "fixed" | "personal";
+    registered: { id: string; score: number }[];
   }
   
 
@@ -140,7 +142,7 @@ export default function Contests() {
 
       console.log("Contest document count:", querySnapshot.size);
 
-      const allContests: Contest[] = querySnapshot.docs.map((contestDoc) => {
+      const allContests: Contest[] = querySnapshot.docs.flatMap((contestDoc) => {
         const data = contestDoc.data();
 
         console.log("Contest:", contestDoc.id, data);
@@ -151,7 +153,9 @@ export default function Contests() {
         const endingDate =
           data.endingAt?.toDate?.() ?? new Date();
 
-        return {
+        if (data.gammaId) return [];
+
+        return [{
           id: contestDoc.id,
           name: data.name || "Unknown",
           host: data.host || "N/A",
@@ -181,11 +185,13 @@ export default function Contests() {
             : [],
 
           startTimestamp: startedDate,
+          endTimestamp: endingDate,
+          timingMode: data.timingMode === "personal" ? "personal" : "fixed",
 
           registered: Array.isArray(data.registered)
             ? data.registered
             : [],
-        };
+        }];
       });
 
       const now = new Date();
@@ -220,7 +226,23 @@ export default function Contests() {
     navigate(`/register-contest/${contestId}`);
   };
 
-  const handleEnter = (contestId: string) => {
+  const handleEnter = async (contestId: string) => {
+    const uid = auth.currentUser?.uid;
+    if (uid) {
+      try {
+        const contestRef = doc(db, "contests", contestId);
+        const snapshot = await getDoc(contestRef);
+        const data = snapshot.data();
+        if (data?.timingMode === "personal") {
+          const sessions = data.sessions && typeof data.sessions === "object" ? data.sessions : {};
+          if (!sessions[uid]) {
+            await updateDoc(contestRef, { [`sessions.${uid}`]: serverTimestamp() });
+          }
+        }
+      } catch (error) {
+        console.error("Error starting personal contest session:", error);
+      }
+    }
     navigate(`/contest/${contestId}`);
   };
 
@@ -289,13 +311,14 @@ export default function Contests() {
     </thead>
     <tbody>
       {contests.previous.map((contest) => {
-        const isRegistered = contest.registered.some(entry => entry.id === userId); // Check if the user is registered
-        const hasParticipated = isRegistered; // You can extend this check to see if user participated (based on your logic)
+        const isRegistered = contest.registered.some(entry => entry.id === userId);
+        const stillOpen = new Date() < contest.endTimestamp;
+        const canJoinPersonal = contest.timingMode === "personal" && stillOpen;
 
         return (
           <TableRow
             key={contest.id}
-            style={{ backgroundColor: hasParticipated ? '#3e3e6e' : 'transparent' }} // Faint blue background if the user participated
+            style={{ backgroundColor: isRegistered ? '#3e3e6e' : 'transparent' }}
           >
             <TableCell>{contest.name}</TableCell>
             <TableCell>{contest.host}</TableCell>
@@ -304,10 +327,14 @@ export default function Contests() {
             <TableCell>{contest.problemReviewers.join(", ") || "None"}</TableCell>
             <TableCell>{contest.problemWriters.join(", ") || "None"}</TableCell>
             <TableCell>
-              {hasParticipated ? (
-                <EnterButton onClick={() => handleEnter(contest.id)}>{t("contests.viewResults")}</EnterButton> // Show "View Results" button
+              {canJoinPersonal && !isRegistered ? (
+                <RegisterButton onClick={() => handleRegister(contest.id)}>{t("contests.register")}</RegisterButton>
+              ) : isRegistered ? (
+                <EnterButton onClick={() => handleEnter(contest.id)}>
+                  {stillOpen ? t("contests.enter") : t("contests.viewResults")}
+                </EnterButton>
               ) : (
-                "" // Empty action if the user hasn't participated
+                ""
               )}
             </TableCell>
           </TableRow>

@@ -14,6 +14,7 @@ export interface EditorSetting {
 
 export const EDITOR_ACTIONS: { id: string; label: string }[] = [
   { id: "save", label: "Save" },
+  { id: "saveAs", label: "Save as" },
   { id: "exit", label: "Exit" },
   { id: "delete", label: "Delete" },
   { id: "new", label: "New" },
@@ -215,10 +216,11 @@ export function removePearlRange(text: string, index: number, length: number) {
 }
 
 export function pearlSnippet(text: string, index: number, length: number) {
-  const before = stripPearlMarkers(text.slice(Math.max(0, index - 28), index)).replace(/\s+/g, " ");
-  const after = stripPearlMarkers(text.slice(index + length, index + length + 28)).replace(/\s+/g, " ");
-  const snippet = `${before.trimEnd()} ★ ${after.trimStart()}`.trim();
-  return snippet || "(empty)";
+  const lineStart = text.lastIndexOf("\n", Math.max(0, index - 1)) + 1;
+  const newlineAt = text.indexOf("\n", index + length);
+  const lineEnd = newlineAt === -1 ? text.length : newlineAt;
+  const line = stripPearlMarkers(text.slice(lineStart, lineEnd)).replace(/\s+/g, " ").trim();
+  return line || "(empty line)";
 }
 
 export function stripPearlMarkers(text: string) {
@@ -249,6 +251,7 @@ export function migratePearlMarkers(text: string) {
 const PRESET_DEFAULTS: Record<EditorPreset, Record<string, string>> = {
   default: {
     save: "Ctrl+S",
+    saveAs: "Ctrl+Alt+S or Alt+Ctrl+S",
     exit: "Esc",
     delete: "Ctrl+X",
     new: "Alt+N",
@@ -269,6 +272,7 @@ const PRESET_DEFAULTS: Record<EditorPreset, Record<string, string>> = {
   },
   nano: {
     save: "Ctrl+O",
+    saveAs: "Ctrl+Alt+S or Alt+Ctrl+S",
     exit: "Ctrl+X",
     cutLine: "Ctrl+K",
     nextLine: "Alt+N",

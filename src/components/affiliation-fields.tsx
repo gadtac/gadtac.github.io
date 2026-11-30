@@ -8,10 +8,10 @@ import {
   removeAffiliation,
 } from "../game/profile-info";
 
-const Grid = styled.div`
+const Grid = styled.div<{ $stacked?: boolean }>`
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px 20px;
+  grid-template-columns: ${(props) => (props.$stacked ? "1fr" : "minmax(0, 1fr) minmax(0, 1fr)")};
+  gap: 18px 28px;
 
   @media (max-width: 720px) {
     grid-template-columns: 1fr;
@@ -64,8 +64,9 @@ const Remove = styled.button`
 
 const AddRow = styled.div`
   display: flex;
-  gap: 6px;
-  max-width: 280px;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
 `;
 
 const AddInput = styled.input`
@@ -81,9 +82,10 @@ const AddInput = styled.input`
 `;
 
 const AddButton = styled.button`
+  flex-shrink: 0;
   border: 0;
   border-radius: 999px;
-  padding: 7px 12px;
+  padding: 7px 16px;
   background: rgba(79, 139, 255, 0.9);
   color: white;
   font-size: 13px;
@@ -158,14 +160,16 @@ export function AffiliationFields({
   workplaces,
   onSchoolsChange,
   onWorkplacesChange,
+  stacked = false,
 }: {
   schools: string[];
   workplaces: string[];
   onSchoolsChange: (next: string[]) => void;
   onWorkplacesChange: (next: string[]) => void;
+  stacked?: boolean;
 }) {
   return (
-    <Grid>
+    <Grid $stacked={stacked}>
       <AffiliationEditor
         label="Schools"
         icon={<SchoolIcon size={16} />}

@@ -2,12 +2,19 @@ import React, { useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { 
   doc, getDoc, collection, query, where, getDocs, 
-  Timestamp, orderBy, limit, startAfter 
+  Timestamp, orderBy, limit, startAfter, updateDoc
 } from "firebase/firestore";
 import { db, auth } from "../firebase";
 import styled, { createGlobalStyle } from "styled-components";
 import { User } from "firebase/auth";
 import SideMenu from "./sidemenu";
+import {
+  contestTimeLeftMs,
+  contestWindow,
+  delayedResultForUser,
+  delayedScoreMapFromProblems,
+  problemIsInstant,
+} from "../game/contest-spec";
 
 const GlobalStyle = createGlobalStyle`
   html, body {
@@ -220,6 +227,8 @@ export default function ContestPage() {
   const { contestId } = useParams<{ contestId: string }>();
   const navigate = useNavigate();
   const [error, setError] = useState<string | null>(null);
+  const [timeLeftMs, setTimeLeftMs] = useState<number | null>(null);
+  const [delayedExtras, setDelayedExtras] = useState<Record<string, number>>({});
   const [problems, setProblems] = useState<ProblemInfo[]>([]);
   const [score, setScore] = useState<number | null>(null);
   const [previousContests, setPreviousContests] = useState<ContestInfo[]>([]);
@@ -246,6 +255,18 @@ export default function ContestPage() {
       if (contestSnap.exists()) {
         const contestData = contestSnap.data();
         const registeredUsers = contestData.registered || [];
+        const { endingAt } = contestWindow(contestData);
+        const ended = !endingAt || Date.now() >= endingAt;
+        let extras = delayedExtras;
+        if (ended && Object.keys(extras).length === 0) {
+          const problemSnaps = await Promise.all(
+            (contestData.problems || []).map((pid: string) => getDoc(doc(db, "localProblems", pid)))
+          );
+          extras = delayedScoreMapFromProblems(
+            problemSnaps.filter((snap) => snap.exists()).map((snap) => snap.data() as Record<string, unknown>)
+          );
+          setDelayedExtras(extras);
+        }
   
         // Batch the queries if more than 10 users (Firestore 'in' query limit)
         const batchSize = 10;
@@ -277,7 +298,7 @@ export default function ContestPage() {
           id: user.id,
           docId: userMap[user.id]?.docId || "unknown",
           nickname: userMap[user.id]?.nickname || "Anonymous",
-          score: user.score
+          score: user.score + (ended ? extras[user.id] || 0 : 0)
         }));
   
         // Sort by score (descending)
@@ -331,6 +352,11 @@ export default function ContestPage() {
         }
 
         const contestData = contestSnap.data();
+        const { startedOn, endingAt } = contestWindow(contestData);
+        if (startedOn && Date.now() < startedOn) {
+          setError("This contest has not started yet.");
+          return;
+        }
         const registered = contestData.registered || [];
         const userEntry = registered.find((entry: any) => entry.id === user.uid);
 
@@ -339,7 +365,24 @@ export default function ContestPage() {
           return;
         }
 
-        setScore(userEntry.score);
+        const ended = !endingAt || Date.now() >= endingAt;
+        if (auth.currentUser) {
+          if (contestData.timingMode === "personal") {
+            const sessions = contestData.sessions && typeof contestData.sessions === "object"
+              ? contestData.sessions
+              : {};
+            if (!sessions[auth.currentUser.uid]) {
+              await updateDoc(contestRef, {
+                [`sessions.${auth.currentUser.uid}`]: Timestamp.now(),
+              });
+              contestData.sessions = {
+                ...sessions,
+                [auth.currentUser.uid]: Timestamp.now(),
+              };
+            }
+          }
+          setTimeLeftMs(contestTimeLeftMs(contestData, auth.currentUser.uid));
+        }
 
         const problemIds = contestData.problems || [];
         const problemDifficulties = contestData.scores || [];
@@ -355,20 +398,35 @@ export default function ContestPage() {
                 const data = problemSnap.data();
                 const solverNames: string[] = data.solvers || [];
                 const upsolverNames: string[] = data.upsolvers || [];
-                const solved = solverNames.includes(user.uid);
+                const delayed = delayedResultForUser(data, user.uid);
+                const instant = problemIsInstant(contestData, data);
+                const solved = instant
+                  ? solverNames.includes(user.uid)
+                  : ended && delayed?.correct === true;
                 const upsolved = upsolverNames.includes(user.uid);
 
                 return {
-                  id: pid,
-                  title: data.title || "Untitled",
-                  numSolvers: data.numSolvers || 0,
-                  numSubmissions: data.numSubmissions || 0,
-                  solved: solved,
-                  upsolved: upsolved,
-                  difficulty: problemDifficulties[index] || "Unknown",
+                  raw: data as Record<string, unknown>,
+                  info: {
+                    id: pid,
+                    title: data.title || "Untitled",
+                    numSolvers:
+                      instant || ended
+                        ? instant
+                          ? data.numSolvers || 0
+                          : Object.values((data.delayedResults || {}) as Record<string, { correct?: boolean }>)
+                              .filter((entry) => entry?.correct === true).length
+                        : 0,
+                    numSubmissions: data.numSubmissions || 0,
+                    solved: solved,
+                    upsolved: upsolved,
+                    difficulty: problemDifficulties[index] || "Unknown",
+                  },
                 };
-              } else {
-                return {
+              }
+              return {
+                raw: null,
+                info: {
                   id: pid,
                   title: "Problem not found",
                   numSolvers: 0,
@@ -376,24 +434,32 @@ export default function ContestPage() {
                   solved: false,
                   upsolved: false,
                   difficulty: "Error loading difficulty",
-                };
-              }
+                },
+              };
             } catch (error) {
               console.error(`Error fetching problem with ID ${pid}:`, error);
               return {
-                id: pid,
-                title: "Error loading problem",
-                numSolvers: 0,
-                numSubmissions: 0,
-                solved: false,
-                upsolved: false,
-                difficulty: "Error",
+                raw: null,
+                info: {
+                  id: pid,
+                  title: "Error loading problem",
+                  numSolvers: 0,
+                  numSubmissions: 0,
+                  solved: false,
+                  upsolved: false,
+                  difficulty: "Error",
+                },
               };
             }
           });
 
-        const problemData = await Promise.all(problemPromises);
-        setProblems(problemData);
+        const loaded = await Promise.all(problemPromises);
+        const extras = ended
+          ? delayedScoreMapFromProblems(loaded.flatMap((entry) => (entry.raw ? [entry.raw] : [])))
+          : {};
+        setDelayedExtras(extras);
+        setScore(userEntry.score + (extras[user.uid] || 0));
+        setProblems(loaded.map((entry) => entry.info));
       } catch (err) {
         console.error("Error loading contest data:", err);
         setError("Failed to load contest data.");
@@ -404,6 +470,14 @@ export default function ContestPage() {
 
     fetchUserData();
   }, [contestId, navigate]);
+
+  useEffect(() => {
+    if (timeLeftMs == null) return undefined;
+    const timer = window.setInterval(() => {
+      setTimeLeftMs((current) => (current == null ? current : Math.max(0, current - 1000)));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [timeLeftMs == null]);
 
   if (error) {
     return <div style={{ color: "red", fontWeight: "bold" }}>{error}</div>;
@@ -416,6 +490,12 @@ export default function ContestPage() {
       <Wrapper>
         <ContentContainer>
           <h1 style={{ fontSize: "36px", fontWeight: "bold" }}>Problem List</h1>
+
+          {timeLeftMs !== null && (
+            <ScoreDisplay>
+              Time left: {timeLeftMs <= 0 ? "ended" : `${Math.floor(timeLeftMs / 60000)}m ${Math.floor((timeLeftMs % 60000) / 1000)}s`}
+            </ScoreDisplay>
+          )}
 
           {score !== null && (
             <div style={{ display: 'flex', gap: '10px', alignItems: 'center', marginBottom: '20px' }}>
@@ -456,9 +536,10 @@ export default function ContestPage() {
                       ? "#224422"
                       : "#222",
                   }}
-                  onClick={() =>
-                    window.location.href = `https://gadtac-88819.web.app/view-local-problem/${problem.id}`
-                  }
+                  onClick={() => {
+                    if (timeLeftMs !== null && timeLeftMs <= 0) return;
+                    navigate(`/view-local-problem/${problem.id}`);
+                  }}
                 >
                   <TableCell>{String.fromCharCode(65 + index)}</TableCell>
                   <TableCell>{problem.title}</TableCell>

@@ -6,7 +6,7 @@ const SITE = "GADTAC";
 
 const TitleOverrideContext = createContext<(title: string | null) => void>(() => undefined);
 
-export function siteTitle(...parts: Array<string | number | null | undefined>) {
+function siteTitle(...parts: Array<string | number | null | undefined>) {
   const cleaned = parts.map((part) => String(part ?? "").trim()).filter(Boolean);
   return cleaned.length > 0 ? `${cleaned.join(" · ")} · ${SITE}` : SITE;
 }
@@ -31,7 +31,10 @@ function titleFromPath(pathname: string, t: (key: TranslationKey) => string) {
   if (path === "/privacy-policy") return siteTitle(t("legal.privacyPolicy"));
   if (path === "/playground") return siteTitle(t("footer.problems"));
   if (path === "/problem-sets") return siteTitle(t("footer.problemSets"));
-  if (path === "/create-local-problem") return siteTitle(t("footer.createLocal"));
+  if (path === "/courses") return siteTitle(t("footer.courses"));
+  if (path === "/create-local-problem" || /^\/create-local-problem\/[^/]+$/.test(path)) {
+    return siteTitle(t("footer.createLocal"));
+  }
   if (path === "/create-problem") return siteTitle(t("footer.createGadtac"));
   if (path === "/notes") return siteTitle(t("footer.notes"));
   if (path === "/papers") return siteTitle(t("footer.papers"));
@@ -43,10 +46,12 @@ function titleFromPath(pathname: string, t: (key: TranslationKey) => string) {
   if (path === "/profile") return siteTitle(t("footer.profile"));
   if (path === "/admin") return siteTitle(t("title.admin"));
   if (path === "/admin/contests") return siteTitle(t("title.adminContests"));
+  if (path === "/create-contest") return siteTitle(t("title.createContest"));
   if (path === "/admin/create_problem") return siteTitle(t("footer.createGadtac"));
   if (path === "/dev/tools/code_printer") return siteTitle(t("title.codePrinter"));
 
   if (/^\/notes\/[^/]+$/.test(path)) return siteTitle(t("footer.notes"));
+  if (/^\/courses\/[^/]+$/.test(path)) return siteTitle(t("footer.courses"));
   if (/^\/profile\/[^/]+$/.test(path)) return siteTitle(t("footer.profile"));
   if (/^\/problems\/\d+$/.test(path)) return siteTitle(t("title.problem"));
   if (/^\/problems\/\d+\/edit$/.test(path)) return siteTitle(t("title.editProblem"));
@@ -60,6 +65,7 @@ function titleFromPath(pathname: string, t: (key: TranslationKey) => string) {
   if (/^\/accept-friend-request\/[^/]+$/.test(path)) return siteTitle(t("title.friendRequest"));
   if (/^\/announcements\/[^/]+$/.test(path)) return siteTitle(t("title.announcement"));
   if (/^\/blog\/[^/]+$/.test(path)) return siteTitle(t("title.blog"));
+  if (/^\/gammas\/[^/]+\/create-contest$/.test(path)) return siteTitle(t("title.createContest"));
   if (/^\/gammas\/[^/]+$/.test(path)) return siteTitle(t("footer.gammas"));
   if (/^\/gammas\/[^/]+\/forums\/[^/]+$/.test(path)) return siteTitle(t("title.gammaForum"));
   if (/^\/gammas\/[^/]+\/forums\/[^/]+\/posts\/[^/]+$/.test(path)) {

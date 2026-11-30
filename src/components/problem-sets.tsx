@@ -654,7 +654,7 @@ export default function ProblemSets() {
   const [problemSets, setProblemSets] = useState<ProblemSet[]>([]);
   const [gadtacProblems, setGadtacProblems] = useState<ProblemSetProblem[]>([]);
   const [localProblems, setLocalProblems] = useState<ProblemSetProblem[]>([]);
-  const [activeSetId, setActiveSetId] = useState<string | null>(null);
+  const [activeSetId, setActiveSetId] = useState<string | null>(searchParams.get("open"));
   const [createModalOpen, setCreateModalOpen] = useState(searchParams.get("create") === "true");
   const [mySetsModalOpen, setMySetsModalOpen] = useState(false);
   const [sortMode, setSortMode] = useState<"recent" | "popular">("recent");
