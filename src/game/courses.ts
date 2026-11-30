@@ -19,14 +19,16 @@ export type Course = {
   items: CourseItem[];
   createdAt: number;
   isPublic: boolean;
+  sharedWith?: string[];
+  linkAccess?: boolean;
 };
 
 export function courseItemKey(item: Pick<CourseItem, "type" | "id">) {
   return `${item.type}:${item.id}`;
 }
 
-export function serializeCourseItem(item: CourseItem) {
-  const payload: Record<string, unknown> = {
+export function serializeCourseItem(item: CourseItem): CourseItem {
+  const payload: CourseItem = {
     type: item.type,
     id: item.id,
     title: item.title,

@@ -10,7 +10,7 @@ import {
   writeBatch,
 } from "firebase/firestore";
 import styled from "styled-components";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown from "./gadtac-markdown";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";

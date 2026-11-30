@@ -1,7 +1,20 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import styled from "styled-components";
 import { cachedRatingStyle, loadRatingStyle } from "../game/rating-cache";
 import { isNamelessScholarName } from "../game/nameless-scholar";
 import { useLanguage } from "../language";
+
+const NicknameLink = styled(Link)<{ $color: string }>`
+  color: ${({ $color }) => $color};
+  font-weight: 700;
+  text-decoration: none;
+
+  &:hover {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+`;
 
 export function RatedNickname({
   uid,
@@ -30,9 +43,13 @@ export function RatedNickname({
     };
   }, [uid, nameless]);
 
-  return (
-    <span style={{ color: nameless ? "#9eacba" : color, fontWeight: 700 }}>
-      {nameless ? t("common.namelessScholar") : name}
-    </span>
+  const label = nameless ? t("common.namelessScholar") : name;
+  const displayColor = nameless ? "#9eacba" : color;
+  return uid ? (
+    <NicknameLink to={`/profile/${encodeURIComponent(uid)}`} $color={displayColor}>
+      {label}
+    </NicknameLink>
+  ) : (
+    <span style={{ color: displayColor, fontWeight: 700 }}>{label}</span>
   );
 }

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useParams, useNavigate, useSearchParams } from "react-router-dom";
 import styled from "styled-components";
 import {
@@ -45,11 +45,25 @@ import {
   PORTFOLIO_COLORS,
   PORTFOLIO_LABELS,
   SpreadsheetEditor,
+  asPortfolioKind,
   emptyGrid,
   newListItem,
   type ListItem,
   type PortfolioKind,
 } from "./portfolio-body";
+import {
+  EDITOR_RESTORE_PROMPT,
+  clearNotesDraft,
+  notesDraftHasContent,
+  readNotesDraft,
+  writeNotesDraft,
+  type NotesDraft,
+} from "../game/editor-draft";
+import { addDeletedWork, type DeletedNotebookPayload } from "../game/deleted-work";
+import RestoreDeletedWork from "./restore-deleted-work";
+import { DROPDOWN_CLOSE_DELAY_MS } from "../game/dropdown";
+import ResourceShareDialog from "./resource-share-dialog";
+import { useLanguage } from "../language";
 
 type Notebook = {
   id: string;
@@ -61,6 +75,8 @@ type Notebook = {
   grid?: string[][];
   owner?: string;
   authors?: string[];
+  readers?: string[];
+  linkAccess?: boolean;
 };
 
 const AccessCard = styled.div`
@@ -116,19 +132,51 @@ const AccessItem = styled.li`
 const MoreWrap = styled.div`
   position: relative;
   display: inline-flex;
+  flex-shrink: 0;
+  z-index: 20;
+`;
+
+const MoreOptionsButton = styled.button`
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid #394a59;
+  border-radius: 8px;
+  background: #1e1e1e;
+  color: #b8c5d0;
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+
+  &:hover {
+    background: #2a2a2a;
+    color: #fff;
+    border-color: #60758a;
+  }
+
+  &:focus-visible {
+    outline: 2px solid #1d9bf0;
+    outline-offset: 2px;
+  }
 `;
 
 const MoreMenu = styled.div`
   position: absolute;
   top: calc(100% + 6px);
-  left: 0;
+  right: 0;
+  left: auto;
   z-index: 30;
-  min-width: 220px;
+  min-width: 240px;
+  max-width: min(280px, calc(100vw - 120px));
   padding: 6px;
   background: #1e1e1e;
   border: 1px solid #3a4a59;
   border-radius: 8px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  box-sizing: border-box;
 `;
 
 const MoreItem = styled.button<{ $color: string }>`
@@ -158,10 +206,6 @@ const KindBadge = styled.span<{ $color: string }>`
   font-size: 12px;
   font-weight: 700;
 `;
-
-function asKind(value: unknown): PortfolioKind {
-  return value === "list" || value === "spreadsheet" ? value : "notebook";
-}
 
 function serializeList(items: ListItem[]) {
   return items.map((item) => `${item.checked ? "[x] " : ""}${item.text}`).join("\n");
@@ -199,6 +243,7 @@ async function editorLabel(uid: string, storedNickname: string) {
 }
 
 export default function Notes() {
+  const { t } = useLanguage();
   const auth = getAuth();
   const navigate = useNavigate();
   const { projectId } = useParams<{ projectId: string }>();
@@ -224,11 +269,18 @@ export default function Notes() {
   const [notebooks, setNotebooks] = useState<Notebook[]>([]);
   const [showList, setShowList] = useState(false);
   const [showCreateMenu, setShowCreateMenu] = useState(false);
+  const createMenuTimer = useRef<number | null>(null);
+  const restoreChecked = useRef(false);
+  const pendingDraftRef = useRef<NotesDraft | null>(null);
+  const [sessionReady, setSessionReady] = useState(false);
   const [showAccess, setShowAccess] = useState(false);
   const [editors, setEditors] = useState<SharedEditor[]>([]);
   const [inviteNickname, setInviteNickname] = useState("");
   const [accessBusy, setAccessBusy] = useState(false);
   const [accessError, setAccessError] = useState<string | null>(null);
+  const [shareDialogOpen, setShareDialogOpen] = useState(false);
+  const [sharedReaders, setSharedReaders] = useState<string[]>([]);
+  const [linkAccess, setLinkAccess] = useState(false);
 
   useEffect(() => {
     const unsubscribe = auth.onAuthStateChanged((nextUser) => {
@@ -261,6 +313,8 @@ export default function Notes() {
   useEffect(() => {
     const fetchNotebook = async () => {
       if (!user) return;
+      setSessionReady(false);
+      restoreChecked.current = false;
       if (!projectId) {
         setReadonly(false);
         setAccessDenied(false);
@@ -269,6 +323,9 @@ export default function Notes() {
         setCurrentProjectId(null);
         setEditors([]);
         setShowAccess(false);
+        setSharedReaders([]);
+        setLinkAccess(false);
+        setSessionReady(true);
         return;
       }
 
@@ -300,7 +357,12 @@ export default function Notes() {
         const isAuthor = Array.isArray(notebook.authors) && notebook.authors.includes(user.uid);
         const invited = await hasEditAccess("notebooks", projectId, user.uid);
         const canWrite = owned || isAuthor || invited;
-        if (!canWrite) {
+        const readers = Array.isArray(notebook.readers)
+          ? notebook.readers.filter((uid): uid is string => typeof uid === "string")
+          : [];
+        const hasReadAccess =
+          notebook.linkAccess === true || readers.includes(user.uid);
+        if (!canWrite && !hasReadAccess) {
           setAccessDenied(true);
           setError(null);
           setTitle("");
@@ -314,10 +376,17 @@ export default function Notes() {
 
         setAccessDenied(false);
         setIsOwner(owned);
-        setReadonly(false);
+        setReadonly(!canWrite);
+        setSharedReaders(readers);
+        setLinkAccess(notebook.linkAccess === true);
         setError(null);
         applyDocument(notebook);
         setCurrentProjectId(projectId);
+        const pending = pendingDraftRef.current;
+        if (pending && pending.projectId === projectId) {
+          applyDraft(pending);
+          pendingDraftRef.current = null;
+        }
         editorRef.current?.closeFind();
         if (owned) void loadEditors(projectId);
         else setEditors([]);
@@ -333,6 +402,8 @@ export default function Notes() {
           return;
         }
         setError("Error loading notebook: " + (err instanceof Error ? err.message : String(err)));
+      } finally {
+        setSessionReady(true);
       }
     };
 
@@ -344,12 +415,13 @@ export default function Notes() {
       if (!user) return;
       try {
         const notebooksRef = collection(db, "notebooks");
-        const [owned, authored] = await Promise.all([
+        const [owned, authored, shared] = await Promise.all([
           getDocs(query(notebooksRef, where("owner", "==", user.uid))),
           getDocs(query(notebooksRef, where("authors", "array-contains", user.uid))),
+          getDocs(query(notebooksRef, where("readers", "array-contains", user.uid))),
         ]);
         const byId = new Map<string, Notebook>();
-        [...owned.docs, ...authored.docs].forEach((docSnap) => {
+        [...owned.docs, ...authored.docs, ...shared.docs].forEach((docSnap) => {
           byId.set(docSnap.id, { id: docSnap.id, ...docSnap.data() });
         });
         setNotebooks([...byId.values()]);
@@ -360,6 +432,80 @@ export default function Notes() {
 
     void fetchUserNotebooks();
   }, [user]);
+
+  useEffect(() => {
+    if (!user || !sessionReady || restoreChecked.current || readonly || accessDenied) return;
+    restoreChecked.current = true;
+    const draft = readNotesDraft(user.uid);
+    if (!draft || !notesDraftHasContent(draft)) return;
+    const current = snapshotDraft();
+    const same =
+      draft.projectId === current.projectId &&
+      draft.kind === current.kind &&
+      draft.title === current.title &&
+      draft.input === current.input &&
+      JSON.stringify(draft.pages) === JSON.stringify(current.pages) &&
+      JSON.stringify(draft.items) === JSON.stringify(current.items) &&
+      JSON.stringify(draft.grid) === JSON.stringify(current.grid);
+    if (same) return;
+    const offerKey = `gadtac-restore-offered:${user.uid}:${draft.savedAt}`;
+    if (sessionStorage.getItem(offerKey)) return;
+    sessionStorage.setItem(offerKey, "1");
+    if (!window.confirm(EDITOR_RESTORE_PROMPT)) {
+      clearNotesDraft(user.uid);
+      return;
+    }
+    if (draft.projectId && draft.projectId !== projectId) {
+      pendingDraftRef.current = draft;
+      navigate(`/notes/${draft.projectId}`);
+      return;
+    }
+    applyDraft(draft);
+    if (!draft.projectId && projectId) {
+      navigate("/notes");
+    }
+  }, [user, sessionReady, readonly, accessDenied, projectId, navigate]);
+
+  useEffect(() => {
+    if (!user || !sessionReady || !restoreChecked.current || readonly || accessDenied) return;
+    const timer = window.setTimeout(() => {
+      const draft = snapshotDraft();
+      if (notesDraftHasContent(draft)) writeNotesDraft(user.uid, draft);
+      else clearNotesDraft(user.uid);
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [
+    user,
+    sessionReady,
+    readonly,
+    accessDenied,
+    currentProjectId,
+    kind,
+    title,
+    input,
+    pages,
+    pageIndex,
+    items,
+    grid,
+  ]);
+
+  useEffect(() => {
+    if (!user) return;
+    const flush = () => {
+      if (readonly || accessDenied) return;
+      const draft = snapshotDraft();
+      if (notesDraftHasContent(draft)) writeNotesDraft(user.uid, draft);
+    };
+    const onHide = () => {
+      if (document.visibilityState === "hidden") flush();
+    };
+    window.addEventListener("beforeunload", flush);
+    document.addEventListener("visibilitychange", onHide);
+    return () => {
+      window.removeEventListener("beforeunload", flush);
+      document.removeEventListener("visibilitychange", onHide);
+    };
+  }, [user, readonly, accessDenied, currentProjectId, kind, title, input, pages, pageIndex, items, grid]);
 
   const resetDraft = (nextKind: PortfolioKind) => {
     setKind(nextKind);
@@ -379,7 +525,7 @@ export default function Notes() {
     items?: unknown;
     grid?: unknown;
   }) => {
-    const nextKind = asKind(notebook.kind);
+    const nextKind = asPortfolioKind(notebook.kind);
     setKind(nextKind);
     setTitle(typeof notebook.title === "string" ? notebook.title : "");
     if (nextKind === "list") {
@@ -424,6 +570,34 @@ export default function Notes() {
     setItems([]);
     setGrid(emptyGrid());
   };
+
+  const applyDraft = (draft: NotesDraft) => {
+    applyDocument({
+      title: draft.title,
+      kind: draft.kind,
+      pages: draft.pages,
+      items: draft.items,
+      grid: draft.grid,
+      context: draft.input,
+    });
+    setPageIndex(Math.min(Math.max(0, draft.pageIndex), Math.max(0, draft.pages.length - 1)));
+    if (draft.kind === "notebook") {
+      setInput(draft.pages[draft.pageIndex] ?? draft.input ?? "");
+    }
+    setCurrentProjectId(draft.projectId);
+  };
+
+  const snapshotDraft = (): NotesDraft => ({
+    projectId: currentProjectId,
+    kind,
+    title,
+    pages: kind === "notebook" ? flushNotebookPages() : pages,
+    pageIndex,
+    items,
+    grid,
+    input,
+    savedAt: Date.now(),
+  });
 
   const flushNotebookPages = () => {
     const next = [...pages];
@@ -513,6 +687,7 @@ export default function Notes() {
         setIsOwner(true);
         navigate(`/notes/${newNotebookRef.id}`);
       }
+      if (user) clearNotesDraft(user.uid);
       return true;
     } catch (err) {
       setError("Error saving notebook: " + (err instanceof Error ? err.message : String(err)));
@@ -553,6 +728,7 @@ export default function Notes() {
       setIsOwner(true);
       setReadonly(false);
       navigate(`/notes/${newNotebookRef.id}`);
+      clearNotesDraft(user.uid);
       return true;
     } catch (err) {
       setError("Error saving notebook: " + (err instanceof Error ? err.message : String(err)));
@@ -562,16 +738,111 @@ export default function Notes() {
     }
   };
 
+  const payloadFromNotebook = (notebook: Notebook): DeletedNotebookPayload => ({
+    title: notebook.title || "",
+    kind: asPortfolioKind(notebook.kind),
+    pages: Array.isArray(notebook.pages) ? notebook.pages : [],
+    items: Array.isArray(notebook.items) ? notebook.items : [],
+    grid: Array.isArray(notebook.grid) ? notebook.grid : emptyGrid(),
+    context: notebook.context || "",
+    authors: Array.isArray(notebook.authors) ? notebook.authors : user ? [user.uid] : [],
+    owner: notebook.owner || user?.uid || "",
+  });
+
   const deleteNotebookById = async (notebookId: string) => {
     if (!user) return;
-    if (!window.confirm("Delete this note? This cannot be undone.")) return;
+    if (!window.confirm("Move this item to the trash?")) return;
     try {
+      const snap = await getDoc(doc(db, "notebooks", notebookId));
+      const data = snap.exists() ? snap.data() : null;
+      const fromList = notebooks.find((notebook) => notebook.id === notebookId);
+      await addDeletedWork(user.uid, {
+        kind: asPortfolioKind(data?.kind ?? fromList?.kind),
+        title: String(data?.title ?? fromList?.title ?? title),
+        notebookId,
+        payload: data
+          ? payloadFromNotebook({ id: notebookId, ...data })
+          : fromList
+            ? payloadFromNotebook(fromList)
+            : {
+                title,
+                kind,
+                pages: kind === "notebook" ? flushNotebookPages() : pages,
+                items,
+                grid,
+                context: kind === "notebook" ? input : "",
+                authors: [user.uid],
+                owner: user.uid,
+              },
+      });
       await deleteDoc(doc(db, "notebooks", notebookId));
       setNotebooks((current) => current.filter((notebook) => notebook.id !== notebookId));
       if (currentProjectId === notebookId) resetToNewNote();
     } catch (err) {
       setError("Error deleting notebook: " + (err instanceof Error ? err.message : String(err)));
     }
+  };
+
+  const trashPagesFromEnd = async (removed: string[], startPageNumber: number) => {
+    if (!user || removed.length === 0) return;
+    const notebookTitle = title.trim() || "Untitled";
+    await Promise.all(
+      removed.map((pageContent, offset) =>
+        addDeletedWork(user.uid, {
+          kind: "notebook-page",
+          title: notebookTitle,
+          pageNumber: startPageNumber + offset,
+          pageContent,
+          notebookId: currentProjectId || undefined,
+        })
+      )
+    );
+  };
+
+  const goToPage = (index: number) => {
+    const next = flushNotebookPages();
+    const clamped = Math.min(Math.max(0, index), next.length - 1);
+    setPages(next);
+    setPageIndex(clamped);
+    setInput(next[clamped] || "");
+  };
+
+  const setNotebookPageCount = async (count: number) => {
+    const flushed = flushNotebookPages();
+    const nextCount = Math.max(1, count);
+    if (nextCount === flushed.length) return;
+    if (nextCount > flushed.length) {
+      const next = [...flushed, ...Array.from({ length: nextCount - flushed.length }, () => "")];
+      setPages(next);
+      return;
+    }
+    const removed = flushed.slice(nextCount);
+    await trashPagesFromEnd(removed, nextCount + 1);
+    const next = flushed.slice(0, nextCount);
+    const nextIndex = Math.min(pageIndex, next.length - 1);
+    setPages(next);
+    setPageIndex(nextIndex);
+    setInput(next[nextIndex] || "");
+  };
+
+  const deleteCurrentPage = async () => {
+    if (pages.length <= 1) return;
+    const flushed = flushNotebookPages();
+    const removed = flushed[pageIndex] ?? "";
+    if (user) {
+      await addDeletedWork(user.uid, {
+        kind: "notebook-page",
+        title: title.trim() || "Untitled",
+        pageNumber: pageIndex + 1,
+        pageContent: removed,
+        notebookId: currentProjectId || undefined,
+      });
+    }
+    const next = flushed.filter((_, index) => index !== pageIndex);
+    const nextIndex = Math.min(pageIndex, next.length - 1);
+    setPages(next);
+    setPageIndex(nextIndex);
+    setInput(next[nextIndex] || "");
   };
 
   const handleSaveAndExitOrExit = async (skipSave = isCtrlPressed) => {
@@ -582,6 +853,7 @@ export default function Notes() {
           "Are you sure you want to exit without saving? Unsaved changes will be lost."
         )
       ) {
+        if (user) writeNotesDraft(user.uid, snapshotDraft());
         resetToNewNote();
       }
       return;
@@ -656,11 +928,25 @@ export default function Notes() {
               You do not have access to this note. Open the edit link from the owner, or ask
               them to add your nickname.
             </p>
-            <Button type="button" onClick={resetToNewNote}>
+            <Button type="button" onClick={() => resetToNewNote()}>
               My notes
             </Button>
           </AccessCard>
         </EditorPage>
+        {user ? (
+          <RestoreDeletedWork
+            uid={user.uid}
+            onRestored={(notebookId, data) => {
+              applyDocument(data);
+              setCurrentProjectId(notebookId);
+              setIsOwner(true);
+              setReadonly(false);
+              setAccessDenied(false);
+              setError(null);
+              navigate(`/notes/${notebookId}`);
+            }}
+          />
+        ) : null}
       </>
     );
   }
@@ -678,7 +964,7 @@ export default function Notes() {
             : `New unsaved ${PORTFOLIO_LABELS[kind].toLowerCase()}`
         }
         statusAction={
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", flexShrink: 0, justifyContent: "flex-end" }}>
             {user && (
               <Button
                 style={{ padding: "4px 10px", fontSize: "13px" }}
@@ -698,6 +984,14 @@ export default function Notes() {
                 {showAccess ? "Hide access" : "Manage access"}
               </Button>
             ) : null}
+            {currentProjectId && isOwner ? (
+              <Button
+                style={{ padding: "4px 10px", fontSize: "13px" }}
+                onClick={() => setShareDialogOpen(true)}
+              >
+                {t("resourceShare.sharePrivately")}
+              </Button>
+            ) : null}
             {!readonly ? (
               <>
                 <Button
@@ -710,14 +1004,32 @@ export default function Notes() {
                 >
                   Create a new notebook
                 </Button>
-                <MoreWrap>
-                  <Button
-                    style={{ padding: "4px 10px", fontSize: "13px" }}
+                <MoreWrap
+                  onMouseEnter={() => {
+                    if (createMenuTimer.current != null) {
+                      window.clearTimeout(createMenuTimer.current);
+                      createMenuTimer.current = null;
+                    }
+                    setShowCreateMenu(true);
+                  }}
+                  onMouseLeave={() => {
+                    if (createMenuTimer.current != null) {
+                      window.clearTimeout(createMenuTimer.current);
+                    }
+                    createMenuTimer.current = window.setTimeout(() => {
+                      setShowCreateMenu(false);
+                      createMenuTimer.current = null;
+                    }, DROPDOWN_CLOSE_DELAY_MS);
+                  }}
+                >
+                  <MoreOptionsButton
+                    type="button"
                     onClick={() => setShowCreateMenu((open) => !open)}
                     aria-label="More create options"
+                    aria-expanded={showCreateMenu}
                   >
-                    [...]
-                  </Button>
+                    ⋯
+                  </MoreOptionsButton>
                   {showCreateMenu ? (
                     <MoreMenu>
                       <MoreItem
@@ -762,20 +1074,10 @@ export default function Notes() {
               pageIndex={pageIndex}
               pageCount={pages.length}
               readOnly={readonly}
-              onPrev={() => {
-                if (pageIndex <= 0) return;
-                const next = flushNotebookPages();
-                setPages(next);
-                setPageIndex(pageIndex - 1);
-                setInput(next[pageIndex - 1] || "");
-              }}
-              onNext={() => {
-                if (pageIndex >= pages.length - 1) return;
-                const next = flushNotebookPages();
-                setPages(next);
-                setPageIndex(pageIndex + 1);
-                setInput(next[pageIndex + 1] || "");
-              }}
+              onPrev={() => goToPage(pageIndex - 1)}
+              onNext={() => goToPage(pageIndex + 1)}
+              onGoToPage={goToPage}
+              onSetPageCount={(count) => void setNotebookPageCount(count)}
               onAdd={() => {
                 const next = flushNotebookPages();
                 next.splice(pageIndex + 1, 0, "");
@@ -783,14 +1085,7 @@ export default function Notes() {
                 setPageIndex(pageIndex + 1);
                 setInput("");
               }}
-              onDelete={() => {
-                if (pages.length <= 1) return;
-                const next = flushNotebookPages().filter((_, index) => index !== pageIndex);
-                const nextIndex = Math.min(pageIndex, next.length - 1);
-                setPages(next);
-                setPageIndex(nextIndex);
-                setInput(next[nextIndex] || "");
-              }}
+              onDelete={() => void deleteCurrentPage()}
             />
           ) : null
         }
@@ -812,7 +1107,7 @@ export default function Notes() {
           return success;
         }}
         onExit={handleSaveAndExitOrExit}
-        onNew={resetToNewNote}
+        onNew={() => resetToNewNote()}
         onDelete={currentProjectId && isOwner ? () => deleteNotebookById(currentProjectId) : undefined}
         overlay={
           showList ? (
@@ -842,8 +1137,8 @@ export default function Notes() {
                           navigate(`/notes/${notebook.id}`);
                         }}
                       >
-                        <KindBadge $color={PORTFOLIO_COLORS[asKind(notebook.kind)]}>
-                          {PORTFOLIO_LABELS[asKind(notebook.kind)]}
+                        <KindBadge $color={PORTFOLIO_COLORS[asPortfolioKind(notebook.kind)]}>
+                          {PORTFOLIO_LABELS[asPortfolioKind(notebook.kind)]}
                         </KindBadge>
                         {notebook.title || "(Untitled)"}
                       </ProjectTitleClickable>
@@ -941,6 +1236,12 @@ export default function Notes() {
                 onClick={async () => {
                   const link = `${window.location.origin}/notes/${currentProjectId}`;
                   try {
+                    if (!linkAccess) {
+                      await updateDoc(doc(db, "notebooks", currentProjectId), {
+                        linkAccess: true,
+                      });
+                      setLinkAccess(true);
+                    }
                     await copyText(link);
                     alert("Copied note link.");
                   } catch {
@@ -975,6 +1276,37 @@ export default function Notes() {
           </>
         }
       />
+      {user ? (
+        <RestoreDeletedWork
+          uid={user.uid}
+          onRestored={(notebookId, data) => {
+            applyDocument(data);
+            setCurrentProjectId(notebookId);
+            setIsOwner(true);
+            setReadonly(false);
+            setAccessDenied(false);
+            setError(null);
+            setNotebooks((current) => [
+              { id: notebookId, ...data },
+              ...current.filter((notebook) => notebook.id !== notebookId),
+            ]);
+            navigate(`/notes/${notebookId}`);
+          }}
+        />
+      ) : null}
+      {shareDialogOpen && currentProjectId && isOwner && (
+        <ResourceShareDialog
+          collectionName="notebooks"
+          resourceId={currentProjectId}
+          resourceTitle={title}
+          resourcePath={`/notes/${encodeURIComponent(currentProjectId)}`}
+          sharedWith={sharedReaders}
+          linkAccess={linkAccess}
+          onSharedWithChange={setSharedReaders}
+          onLinkAccessChange={setLinkAccess}
+          onClose={() => setShareDialogOpen(false)}
+        />
+      )}
     </>
   );
 }

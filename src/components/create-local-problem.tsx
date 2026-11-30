@@ -6,6 +6,7 @@ import {
   getDocs,
   getDoc,
   doc,
+  updateDoc,
   setDoc,
   deleteDoc,
   serverTimestamp,
@@ -44,6 +45,7 @@ import GadtacTextEditor, {
   type GadtacTextEditorHandle,
 } from "./gadtac-text-editor";
 import { useCtrlPressed } from "./use-ctrl-pressed";
+import ResourceShareDialog from "./resource-share-dialog";
 
 const difficulties = ["0", "N", "Z", "Q", "R", "C", "H", "O", "S"] as const;
 const answerTypes = ["str", "dig3", "dig5", "dig7", "latex"] as const;
@@ -224,6 +226,7 @@ export default function CreateLocalProblem() {
   const [loading, setLoading] = useState(false);
   const isCtrlPressed = useCtrlPressed();
   const [allowUseInProblemSets, setAllowUseInProblemSets] = useState(false);
+  const [isPublic, setIsPublic] = useState(false);
   const [difficulty, setDifficulty] = useState("0");
   const [tags, setTags] = useState<string[]>([]);
   const [answerType, setAnswerType] = useState<AnswerType>("str");
@@ -231,6 +234,9 @@ export default function CreateLocalProblem() {
   const [latexConstants, setLatexConstants] = useState(formatConstantMap(DEFAULT_LATEX_CONSTANTS));
   const [readonly, setReadonly] = useState(false);
   const [canShare, setCanShare] = useState(false);
+  const [sharedReaders, setSharedReaders] = useState<string[]>([]);
+  const [shareDialogOpen, setShareDialogOpen] = useState(false);
+  const [linkAccess, setLinkAccess] = useState(false);
   const editorRef = useRef<GadtacTextEditorHandle>(null);
 
   useEffect(() => {
@@ -247,6 +253,7 @@ export default function CreateLocalProblem() {
     setAnswer("");
     setCurrentProjectId(null);
     setAllowUseInProblemSets(false);
+    setIsPublic(false);
     setDifficulty("0");
     setTags([]);
     setAnswerType("str");
@@ -256,6 +263,8 @@ export default function CreateLocalProblem() {
     setError("");
     setReadonly(false);
     setCanShare(false);
+    setSharedReaders([]);
+    setLinkAccess(false);
     editorRef.current?.closeFind();
     if (routeProjectId) navigate("/create-local-problem");
   };
@@ -387,6 +396,8 @@ export default function CreateLocalProblem() {
       context: input,
       answer: answer.trim(),
       allowUseInProblemSets,
+      isPublic,
+      linkAccess,
       difficulty,
       tags: normalizeProblemTags(tags),
       answerType,
@@ -480,6 +491,13 @@ export default function CreateLocalProblem() {
       setTitle(data.title || "");
       setInput(data.context || "");
       setAllowUseInProblemSets(data.allowUseInProblemSets === true);
+      setIsPublic(data.isPublic === true);
+      setLinkAccess(data.linkAccess === true);
+      setSharedReaders(
+        Array.isArray(data.readers)
+          ? data.readers.filter((uid): uid is string => typeof uid === "string")
+          : []
+      );
       setDifficulty(typeof data.difficulty === "string" ? data.difficulty : "0");
       setTags(normalizeProblemTags(data.tags));
       const loadedType = answerTypes.includes(data.answerType as AnswerType)
@@ -538,6 +556,10 @@ export default function CreateLocalProblem() {
     }
     const link = `${window.location.origin}/view-local-problem/${encodeURIComponent(currentProjectId)}`;
     try {
+      if (!linkAccess) {
+        await updateDoc(doc(db, "localProblems", currentProjectId), { linkAccess: true });
+        setLinkAccess(true);
+      }
       await copyText(link);
       alert("Copied view link.");
     } catch {
@@ -813,10 +835,27 @@ export default function CreateLocalProblem() {
             />
             {t("localProblem.allowUseInProblemSets")}
           </SharingSetting>
+          <SharingSetting>
+            <input
+              type="checkbox"
+              checked={isPublic}
+              disabled={
+                loading ||
+                !user ||
+                readonly ||
+                (currentProjectId !== null && !canShare)
+              }
+              onChange={(event) => setIsPublic(event.target.checked)}
+            />
+            {t("localProblem.publishToCommunity")}
+          </SharingSetting>
           {currentProjectId && canShare && (
             <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
               <Button onClick={() => void handleCopyViewLink()}>Copy view link</Button>
               <Button onClick={() => void handleCopyEditLink()}>Copy edit link</Button>
+              <Button onClick={() => setShareDialogOpen(true)}>
+                {t("resourceShare.sharePrivately")}
+              </Button>
               <Button
                 danger
                 onClick={(event) => {
@@ -830,6 +869,19 @@ export default function CreateLocalProblem() {
           )}
         </MetaPanel>
       </GadtacTextEditor>
+      {shareDialogOpen && currentProjectId && (
+        <ResourceShareDialog
+          collectionName="localProblems"
+          resourceId={currentProjectId}
+          resourceTitle={title}
+          resourcePath={`/view-local-problem/${encodeURIComponent(currentProjectId)}`}
+          sharedWith={sharedReaders}
+          linkAccess={linkAccess}
+          onSharedWithChange={setSharedReaders}
+          onLinkAccessChange={setLinkAccess}
+          onClose={() => setShareDialogOpen(false)}
+        />
+      )}
     </>
   );
 }

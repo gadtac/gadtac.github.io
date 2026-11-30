@@ -23,6 +23,7 @@ import CoursePage from "./components/course";
 import Monoids from "./components/monoid";
 import CreateLocalProblem from "./components/create-local-problem";
 import ViewProblem from "./components/view-local-problem";
+import LocalProblemCommunity from "./components/local-problem-community";
 import Notes from "./components/notes";
 import Contests from "./components/contests";
 import ContestPage from "./components/contest";
@@ -37,6 +38,7 @@ import Gamma from "./components/gamma";
 import GammaForum from "./components/gamma-forum";
 import GammaArticle from "./components/gamma-article";
 import GammaChat from "./components/gamma-chat";
+import Settings from "./components/settings";
 import Admin from "./components/admin";
 import AdminContests from "./components/admin-contests";
 import CreateContest from "./components/create-contest";
@@ -55,7 +57,7 @@ const withFooter = (page: ReactNode) => (
 const protectedPage = (page: ReactNode) =>
   withFooter(<ProtectedRoute>{page}</ProtectedRoute>);
 const protectedAppPage = (page: ReactNode) =>
-  <ProtectedRoute>{page}</ProtectedRoute>;
+  withFooter(<ProtectedRoute>{page}</ProtectedRoute>);
 
 const router = createBrowserRouter([
   {
@@ -98,6 +100,7 @@ const router = createBrowserRouter([
   },
   { path: "/profile/:uid", element: protectedPage(<Profile />) },
   { path: "/profile", element: protectedPage(<Profile />) },
+  { path: "/settings", element: protectedPage(<Settings />) },
   { path: "/gadtac-global", element: protectedPage(<GadtacGlobal />) },
   { path: "/gammas", element: protectedPage(<Gammas />) },
   { path: "/gammas/:gammaId", element: protectedPage(<Gamma />) },
@@ -126,6 +129,10 @@ const router = createBrowserRouter([
   {
     path: "/view-local-problem/:problemID?",
     element: protectedPage(<ViewProblem />),
+  },
+  {
+    path: "/local-problem-community",
+    element: protectedPage(<LocalProblemCommunity />),
   },
   {
     path: "/create-local-problem/:projectId?",
@@ -185,6 +192,52 @@ const GlobalStyles = createGlobalStyle`
     font-weight: 700 !important;
     text-decoration: underline !important;
     text-underline-offset: 3px;
+  }
+  input[type="checkbox"] {
+    appearance: none;
+    -webkit-appearance: none;
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    flex-shrink: 0;
+    display: inline-grid;
+    place-content: center;
+    vertical-align: middle;
+    border: 2px solid #6f879c;
+    border-radius: 5px;
+    background: #0f161d;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+  input[type="checkbox"]::after {
+    content: "";
+    width: 10px;
+    height: 6px;
+    margin-bottom: 2px;
+    border: solid #041018;
+    border-width: 0 0 2.5px 2.5px;
+    transform: rotate(-45deg) scale(0);
+    transition: transform 0.12s ease;
+  }
+  input[type="checkbox"]:hover {
+    border-color: #8aa4ba;
+  }
+  input[type="checkbox"]:checked {
+    background: #1d9bf0;
+    border-color: #1d9bf0;
+    box-shadow: 0 0 0 3px rgba(29, 155, 240, 0.18);
+  }
+  input[type="checkbox"]:checked::after {
+    transform: rotate(-45deg) scale(1);
+  }
+  input[type="checkbox"]:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+    box-shadow: none;
+  }
+  input[type="checkbox"]:focus-visible {
+    outline: 2px solid #1d9bf0;
+    outline-offset: 2px;
   }
 `;
 

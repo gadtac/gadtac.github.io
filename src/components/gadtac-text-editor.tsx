@@ -6,7 +6,7 @@ import React, {
   useState,
 } from "react";
 import styled from "styled-components";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown from "./gadtac-markdown";
 import remarkMath from "remark-math";
 import remarkGfm from "remark-gfm";
 import remarkBreaks from "remark-breaks";
@@ -94,6 +94,8 @@ export const ActiveBar = styled.div<{ $accent?: string }>`
   align-items: center;
   justify-content: space-between;
   flex-shrink: 0;
+  min-width: 0;
+  overflow: visible;
   background-color: #1e1e1e;
   padding: 8px 16px;
   border-radius: 8px;
@@ -102,6 +104,13 @@ export const ActiveBar = styled.div<{ $accent?: string }>`
   font-size: 15px;
   border: 1px solid ${({ $accent }) => $accent || "#1d9bf0"};
   gap: 12px;
+
+  > div:first-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 `;
 
 export const ActiveBadge = styled.span`
@@ -964,6 +973,28 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
         }
       };
 
+      const isTypingField = (element: EventTarget | null) =>
+        element instanceof HTMLInputElement ||
+        element instanceof HTMLTextAreaElement ||
+        (element instanceof HTMLElement && element.isContentEditable);
+
+      const isNativeEditingShortcut = (shortcut: string, target: EventTarget | null) =>
+        isTypingField(target) &&
+        [
+          "Ctrl+A",
+          "Meta+A",
+          "Ctrl+C",
+          "Meta+C",
+          "Ctrl+V",
+          "Meta+V",
+          "Ctrl+X",
+          "Meta+X",
+          "Ctrl+Z",
+          "Meta+Z",
+          "Ctrl+Y",
+          "Meta+Y",
+        ].includes(shortcut);
+
       const isOsClipboardShortcut = (actionId: string, slot: number, shortcut: string) =>
         slot === 0 &&
         ((actionId === "copy" && (shortcut === "Ctrl+C" || shortcut === "Meta+C")) ||
@@ -975,7 +1006,7 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
         shortcut: string,
         event: KeyboardEvent
       ) => {
-        if (isOsClipboardShortcut(actionId, slot, shortcut)) {
+        if (isOsClipboardShortcut(actionId, slot, shortcut) || isNativeEditingShortcut(shortcut, event.target)) {
           if (actionId === "copy" && isEditorField(document.activeElement)) {
             const textarea = document.activeElement;
             const selectedText = textarea.value.slice(
@@ -1123,7 +1154,7 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
           shortcut.startsWith(`${combo}+`)
         );
 
-        if (hasPrefixMatch) {
+        if (hasPrefixMatch && !isNativeEditingShortcut(combo, event.target)) {
           event.preventDefault();
           event.stopPropagation();
           pendingPrefixKey = combo;

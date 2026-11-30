@@ -139,13 +139,24 @@ export async function loadSolvedLocalProblems(uid: string): Promise<AttachablePr
 }
 
 export async function loadAttachableCourses(uid: string): Promise<AttachableProblem[]> {
-  const snapshot = await getDocs(collection(db, "courses"));
-  return snapshot.docs
+  const [publicSnapshot, ownedSnapshot, sharedSnapshot] = await Promise.all([
+    getDocs(query(collection(db, "courses"), where("isPublic", "==", true))),
+    getDocs(query(collection(db, "courses"), where("ownerUID", "==", uid))),
+    getDocs(query(collection(db, "courses"), where("sharedWith", "array-contains", uid))),
+  ]);
+  const documents = Array.from(
+    new Map(
+      [...publicSnapshot.docs, ...ownedSnapshot.docs, ...sharedSnapshot.docs]
+        .map((entry) => [entry.id, entry] as const)
+    ).values()
+  );
+  return documents
     .flatMap((entry) => {
       const data = entry.data() as Record<string, unknown>;
       const ownerUID = typeof data.ownerUID === "string" ? data.ownerUID : "";
       const isPublic = data.isPublic === true;
-      if (!isPublic && ownerUID !== uid) return [];
+      const sharedWith = Array.isArray(data.sharedWith) ? data.sharedWith : [];
+      if (!isPublic && ownerUID !== uid && !sharedWith.includes(uid)) return [];
       const items = parseCourseItems(data.items);
       const notes = items.filter((item) => item.type === "note").length;
       const problems = items.filter((item) => item.type === "local").length;
@@ -164,13 +175,26 @@ export async function loadAttachableCourses(uid: string): Promise<AttachableProb
 }
 
 export async function loadAttachableSets(uid: string): Promise<AttachableProblem[]> {
-  const snapshot = await getDocs(collection(db, "problemSets"));
-  return snapshot.docs
+  const [publicSnapshot, ownedSnapshot, sharedSnapshot] = await Promise.all([
+    getDocs(query(collection(db, "problemSets"), where("isPublic", "==", true))),
+    getDocs(query(collection(db, "problemSets"), where("ownerUID", "==", uid))),
+    getDocs(query(collection(db, "problemSets"), where("sharedWith", "array-contains", uid))),
+  ]);
+  const documents = Array.from(
+    new Map(
+      [...publicSnapshot.docs, ...ownedSnapshot.docs, ...sharedSnapshot.docs]
+        .map((entry) => [entry.id, entry] as const)
+    ).values()
+  );
+  return documents
     .flatMap((entry) => {
       const data = entry.data() as Record<string, unknown>;
       const ownerUID = typeof data.ownerUID === "string" ? data.ownerUID : "";
-      const isPublic = data.isPublic !== false;
-      if (!isPublic && ownerUID !== uid) return [];
+      const isPublic =
+        data.isPublic === true ||
+        (ownerUID === uid && !Object.prototype.hasOwnProperty.call(data, "isPublic"));
+      const sharedWith = Array.isArray(data.sharedWith) ? data.sharedWith : [];
+      if (!isPublic && ownerUID !== uid && !sharedWith.includes(uid)) return [];
       const count = Array.isArray(data.problems) ? data.problems.length : 0;
       return [
         {

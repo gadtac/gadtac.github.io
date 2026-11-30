@@ -1,5 +1,5 @@
 
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import styled, { keyframes } from "styled-components";
 import { useEffect, useState } from "react";
 import { auth, db } from "../firebase";
@@ -77,37 +77,20 @@ const shake = keyframes`
 // Styled Components
 // ============================================================
 
-const PurpleButton = styled(Link)`
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+const CreateMonoidButton = styled.button`
   padding: 10px 16px;
-  background-color: #6a0dad;
-  color: white;
-  border: none;
+  background: linear-gradient(180deg, #d4b45a 0%, #b8943c 100%);
+  color: #0b2418;
+  border: 1px solid #f0d889;
   border-radius: 10px;
   font-size: 14px;
-  font-weight: 700;
-  text-decoration: none;
+  font-weight: 800;
+  letter-spacing: 0.02em;
   cursor: pointer;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.28);
 
   &:hover {
-    background-color: #5a009d;
-  }
-`;
-
-const BlueButton = styled.button`
-  padding: 10px 16px;
-  background-color: rgb(0, 51, 127);
-  color: white;
-  border: none;
-  border-radius: 10px;
-  font-size: 14px;
-  font-weight: 700;
-  cursor: pointer;
-
-  &:hover {
-    background-color: rgb(0, 37, 111);
+    background: linear-gradient(180deg, #e2c56b 0%, #c7a449 100%);
   }
 `;
 
@@ -1344,15 +1327,12 @@ export default function Bonfire() {
           </NoMonoidsMessage>
         )}
         <SidebarActions>
-          <BlueButton
+          <CreateMonoidButton
             type="button"
             onClick={() => setShowMonoidModal(true)}
           >
             Create Monoid
-          </BlueButton>
-          <PurpleButton to="/gadtac-global">
-            Go to Gadtac Global
-          </PurpleButton>
+          </CreateMonoidButton>
         </SidebarActions>
       </Sidebar>
 

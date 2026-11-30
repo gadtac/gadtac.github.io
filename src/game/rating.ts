@@ -135,3 +135,9 @@ export function ratingColor(rating: number) {
 export function ratingStatus(rating: number) {
   return ratingTier(rating).status;
 }
+
+export function storedRatingStatusField(data: Record<string, unknown> | undefined) {
+  if (!data) return undefined;
+  const value = data.ratingStatus ?? data.status ?? data.tier;
+  return typeof value === "string" ? value : undefined;
+}

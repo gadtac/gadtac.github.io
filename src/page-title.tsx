@@ -44,6 +44,7 @@ function titleFromPath(pathname: string, t: (key: TranslationKey) => string) {
   if (path === "/gadtac-global") return siteTitle(t("footer.gadtacGlobal"));
   if (path === "/gammas") return siteTitle(t("footer.gammas"));
   if (path === "/profile") return siteTitle(t("footer.profile"));
+  if (path === "/settings") return siteTitle(t("title.settings"));
   if (path === "/admin") return siteTitle(t("title.admin"));
   if (path === "/admin/contests") return siteTitle(t("title.adminContests"));
   if (path === "/create-contest") return siteTitle(t("title.createContest"));

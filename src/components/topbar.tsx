@@ -9,6 +9,8 @@ import { useLanguage } from "../language";
 import CoinShop from "./coin-shop";
 import { syncStreak } from "../game/inventory";
 import { syncUserProgress } from "../game/user-progress";
+import { DROPDOWN_CLOSE_DELAY_MS } from "../game/dropdown";
+import GlobalSearch from "./global-search";
 
 const TopBarContainer = styled.div`
   position: fixed;
@@ -16,7 +18,7 @@ const TopBarContainer = styled.div`
   left: 0;
   right: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) max-content minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(180px, min(28vw, 440px)) minmax(0, 1fr);
   align-items: center;
   column-gap: 8px;
   padding: 0 16px;
@@ -28,6 +30,18 @@ const TopBarContainer = styled.div`
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
   height: 60px;
   isolation: isolate;
+
+  @media (max-width: 700px) {
+    grid-template-columns: minmax(0, 1fr) minmax(130px, min(30vw, 200px)) minmax(0, 1fr);
+  }
+
+  @media (max-width: 560px) {
+    grid-template-columns: minmax(0, 1fr) max-content minmax(0, 1fr);
+  }
+
+  @media (min-width: 1201px) and (max-width: 1450px) {
+    grid-template-columns: minmax(0, 1fr) minmax(220px, 25vw) minmax(0, 1fr);
+  }
 `;
 
 const LeftCluster = styled.div`
@@ -36,68 +50,6 @@ const LeftCluster = styled.div`
   display: flex;
   align-items: center;
   overflow: visible;
-`;
-
-const ServerClock = styled.time`
-  grid-column: 2;
-  display: flex;
-  align-items: baseline;
-  justify-self: center;
-  z-index: 1;
-  gap: 8px;
-  padding: 5px 11px 4px;
-  color: #ffd56a;
-  background:
-    linear-gradient(180deg, rgba(255, 213, 106, 0.07), transparent 42%),
-    #10160f;
-  border: 1px solid #3d4a2c;
-  border-radius: 5px;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 213, 106, 0.12),
-    inset 0 -8px 12px rgba(0, 0, 0, 0.35);
-  font-family: "B612 Mono", "IBM Plex Mono", "ui-monospace", monospace;
-  font-size: 16px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: 0.14em;
-  line-height: 1;
-  white-space: nowrap;
-  text-shadow: 0 0 10px rgba(255, 196, 70, 0.35);
-  pointer-events: none;
-
-  @media (max-width: 700px) {
-    gap: 4px;
-    padding: 4px 8px 3px;
-    font-size: 12px;
-    letter-spacing: 0.08em;
-  }
-`;
-
-const ClockDigits = styled.span`
-  display: inline-flex;
-  align-items: baseline;
-`;
-
-const ClockColon = styled.span`
-  display: inline-block;
-  width: 0.62em;
-  color: #c9a84a;
-  text-align: center;
-  letter-spacing: 0;
-  opacity: 0.82;
-`;
-
-const ClockZone = styled.span`
-  color: #b7c48a;
-  font-size: 10px;
-  font-weight: 400;
-  letter-spacing: 0.18em;
-  text-shadow: none;
-  opacity: 0.9;
-
-  @media (max-width: 700px) {
-    font-size: 8px;
-  }
 `;
 
 const DropdownMenu = styled.div<{ $visible: boolean }>`
@@ -156,6 +108,8 @@ const BurgerWrap = styled.div`
   display: none;
   position: relative;
   margin-left: 8px;
+  padding-bottom: 10px;
+  margin-bottom: -10px;
 
   @media (max-width: 1200px) {
     display: inline-block;
@@ -191,6 +145,8 @@ const TopBarButton = styled.button`
 const DropdownWrapper = styled.div`
   position: relative;
   display: inline-block;
+  padding-bottom: 10px;
+  margin-bottom: -10px;
 `;
 
 const DropdownItem = styled.button`
@@ -475,6 +431,8 @@ export default function TopBar({
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [showNotifications, setShowNotifications] = useState(false);
+  const dropdownCloseTimer = useRef<number | null>(null);
+  const notificationCloseTimer = useRef<number | null>(null);
   const clockOrigin = useRef({ server: Date.now(), perf: performance.now() });
   const barRef = useRef<HTMLDivElement>(null);
   const statsRef = useRef<HTMLDivElement>(null);
@@ -577,11 +535,13 @@ export default function TopBar({
 
   const defaultNavButtons: TopBarNavButton[] = [
     {
-      key: "notes",
-      label: t("nav.notes"),
+      key: "writing",
+      label: t("nav.writing"),
       dropdownItems: [
         { label: t("nav.notes"), path: "/notes" },
         { label: t("nav.preprints"), path: "/papers" },
+        { label: t("nav.createLocal"), path: "/create-local-problem" },
+        { label: t("nav.createGadtac"), path: "/create-problem" },
       ],
     },
     {
@@ -591,8 +551,7 @@ export default function TopBar({
         { label: t("nav.problems"), path: "/playground" },
         { label: t("nav.problemSets"), path: "/problem-sets" },
         { label: t("nav.courses"), path: "/courses" },
-        { label: t("nav.createLocal"), path: "/create-local-problem" },
-        { label: t("nav.createGadtac"), path: "/create-problem" },
+        { label: t("nav.localProblemCommunity"), path: "/local-problem-community" },
         { label: t("nav.challenges"), path: "/challenges" },
       ],
     },
@@ -635,6 +594,25 @@ export default function TopBar({
           aria-hidden="true"
         >
           <path d="M10 8a3 3 0 100-6 3 3 0 000 6zM3.465 14.493a1.23 1.23 0 00.41 1.412A9.957 9.957 0 0010 18c2.31 0 4.438-.784 6.131-2.1.43-.333.604-.903.408-1.41a7.002 7.002 0 00-13.074.003z" />
+        </svg>
+      ),
+    },
+    {
+      key: "settings",
+      to: "/settings",
+      title: t("menu.settings"),
+      icon: (
+        <svg
+          fill="currentColor"
+          viewBox="0 0 20 20"
+          xmlns="http://www.w3.org/2000/svg"
+          aria-hidden="true"
+        >
+          <path
+            fillRule="evenodd"
+            clipRule="evenodd"
+            d="M7.84 1.804A1 1 0 018.82 1h2.36a1 1 0 01.98.804l.331 1.652a6.993 6.993 0 011.929.87l1.548-.75a1 1 0 011.212.308l1.18 2.044a1 1 0 01-.217 1.332l-1.247.996a7.05 7.05 0 010 1.746l1.247.996a1 1 0 01.217 1.332l-1.18 2.044a1 1 0 01-1.212.308l-1.548-.75a6.993 6.993 0 01-1.929.87l-.331 1.652a1 1 0 01-.98.804H8.82a1 1 0 01-.98-.804l-.331-1.652a6.993 6.993 0 01-1.929-.87l-1.548.75a1 1 0 01-1.212-.308l-1.18-2.044a1 1 0 01.217-1.332l1.247-.996a7.05 7.05 0 010-1.746L2.197 7.26a1 1 0 01-.217-1.332l1.18-2.044a1 1 0 011.212-.308l1.548.75a6.993 6.993 0 011.929-.87l.331-1.652zM10 13a3 3 0 100-6 3 3 0 000 6z"
+          />
         </svg>
       ),
     },
@@ -833,16 +811,57 @@ export default function TopBar({
   };
 
   const handleBellToggle = () => {
+    if (notificationCloseTimer.current != null) {
+      window.clearTimeout(notificationCloseTimer.current);
+      notificationCloseTimer.current = null;
+    }
     setShowNotifications((prev) => !prev);
   };
 
-  const handleDropdownHover = (id: string, open: boolean) => {
-    setOpenDropdownId(open ? id : null);
+  const handleNotificationHover = (inside: boolean) => {
+    if (notificationCloseTimer.current != null) {
+      window.clearTimeout(notificationCloseTimer.current);
+      notificationCloseTimer.current = null;
+    }
+    if (inside) return;
+    notificationCloseTimer.current = window.setTimeout(() => {
+      setShowNotifications(false);
+      notificationCloseTimer.current = null;
+    }, DROPDOWN_CLOSE_DELAY_MS);
   };
+
+  const clearDropdownCloseTimer = () => {
+    if (dropdownCloseTimer.current != null) {
+      window.clearTimeout(dropdownCloseTimer.current);
+      dropdownCloseTimer.current = null;
+    }
+  };
+
+  const handleDropdownHover = (id: string, open: boolean) => {
+    clearDropdownCloseTimer();
+    if (open) {
+      setOpenDropdownId(id);
+      return;
+    }
+    dropdownCloseTimer.current = window.setTimeout(() => {
+      setOpenDropdownId((current) => (current === id ? null : current));
+      dropdownCloseTimer.current = null;
+    }, DROPDOWN_CLOSE_DELAY_MS);
+  };
+
+  useEffect(
+    () => () => {
+      clearDropdownCloseTimer();
+      if (notificationCloseTimer.current != null) {
+        window.clearTimeout(notificationCloseTimer.current);
+      }
+    },
+    []
+  );
 
   const compactHearts = statsWidth < 340;
   const hideClockZone = barWidth < 920;
-  const hideClock = barWidth < 560;
+  const compactSearch = barWidth < 560;
 
   const renderHearts = () => {
     const count = hearts ?? 0;
@@ -868,6 +887,7 @@ export default function TopBar({
     new Intl.DateTimeFormat(undefined, { timeZoneName: "short" })
       .formatToParts(clockDate)
       .find((part) => part.type === "timeZoneName")?.value ?? "";
+  const clockText = `${padClock(clockDate.getHours())}:${padClock(clockDate.getMinutes())}:${padClock(clockDate.getSeconds())}${hideClockZone || !clockZone ? "" : ` ${clockZone}`}`;
 
   const renderNavItem = (item: TopBarNavButton) =>
     item.dropdownItems ? (
@@ -959,18 +979,7 @@ export default function TopBar({
         </BurgerWrap>
         <NavButtons>{navItems.map(renderNavItem)}</NavButtons>
       </LeftCluster>
-      {!hideClock && (
-        <ServerClock dateTime={clockDate.toISOString()}>
-          <ClockDigits>
-            {padClock(clockDate.getHours())}
-            <ClockColon>:</ClockColon>
-            {padClock(clockDate.getMinutes())}
-            <ClockColon>:</ClockColon>
-            {padClock(clockDate.getSeconds())}
-          </ClockDigits>
-          {!hideClockZone && clockZone ? <ClockZone>{clockZone}</ClockZone> : null}
-        </ServerClock>
-      )}
+      <GlobalSearch clockText={clockText} compact={compactSearch} />
 
       <StatsContainer ref={statsRef}>
         {showStats && (
@@ -985,7 +994,10 @@ export default function TopBar({
             <CoinShop />
           </StatPills>
         )}
-        <NotificationWrapper>
+        <NotificationWrapper
+          onMouseEnter={() => handleNotificationHover(true)}
+          onMouseLeave={() => handleNotificationHover(false)}
+        >
           <NotificationButton onClick={handleBellToggle} title={t("notifications.title")}>
             🔔
             {unreadCount > 0 && <NotificationBadge>{unreadCount}</NotificationBadge>}

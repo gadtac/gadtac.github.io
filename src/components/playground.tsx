@@ -320,7 +320,7 @@ const ProblemTagList = styled.div`
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transition: opacity 140ms ease, visibility 0s linear 450ms;
+  transition: opacity 140ms ease, visibility 0s linear 350ms;
 
   tr:hover & {
     opacity: 1;

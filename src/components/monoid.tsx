@@ -16,7 +16,6 @@ import {
   updateDoc,
   setDoc,
   deleteDoc,
-  DocumentChange,
   limitToLast,
 } from 'firebase/firestore';
 import { db, auth } from '../firebase';
@@ -34,6 +33,8 @@ import { ChatMessageBody } from './chat-message-body';
 import { usePageTitle } from '../page-title';
 import AttachProblemWidget from './attach-problem-widget';
 import { appendProblemLink } from '../game/attachable-problems';
+import { markDocumentsRead, parseReadBy, readerCount } from '../game/read-receipts';
+import { MessageReadCount, ReadReceiptPrompt, useReadReceiptPreference } from './read-receipt-prompt';
 
 interface Person {
   id: string;
@@ -50,6 +51,7 @@ type ChatMessage = {
   timestamp: any;
   reactions: Record<string, string[]>;
   attachments: Attachment[];
+  readBy: string[];
 };
 
 // Normalize message shape from Firestore docs (handles legacy field names)
@@ -69,6 +71,7 @@ const normalizeMessageFromDoc = (docSnapshot: any): ChatMessage => {
     timestamp,
     reactions,
     attachments: parseAttachments(data?.attachments),
+    readBy: parseReadBy(data?.readBy),
   } as ChatMessage;
 };
 
@@ -262,12 +265,21 @@ const ChatBox = styled.div`
   scroll-behavior: smooth;
   position: relative;
 `;
+const MessageRow = styled.div`
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  margin-bottom: 8px;
+  width: 100%;
+`;
+
 const Message = styled.div<MessageProps>`
+  flex: 1;
+  min-width: 0;
   background: #444;
   color: #fff;
   padding: 10px;
   border-radius: 8px;
-  margin-bottom: 8px;
   white-space: pre-wrap;
   position: relative;
   border-left: 3px solid ${props => props.isNewest ? '#7289da' : 'transparent'};
@@ -574,6 +586,52 @@ const [editInput, setEditInput] = useState('');
 const [showOptionsForMessage, setShowOptionsForMessage] = useState<string | null>(null);
 const [showReactionPickerForMessage, setShowReactionPickerForMessage] = useState<string | null>(null);
 const emojis = ['👍', '❤️', '😂', '😮', '😢', '🔥', '👎', '🎉', '🤔', '👀', '🤯', '💩'];
+  const markedRead = useRef(new Set<string>());
+  const { promptOpen, enabled: showReadCounts, choose: chooseReadReceipts } = useReadReceiptPreference();
+
+  useEffect(() => {
+    if (!monoidId) return;
+    const unsubscribe = onSnapshot(
+      query(
+        collection(db, 'monoids', monoidId, 'messages'),
+        orderBy('timestamp', 'asc'),
+        limitToLast(80)
+      ),
+      (snapshot) => {
+        snapshot.docChanges().forEach((change) => {
+          if (change.type !== 'modified') return;
+          const next = normalizeMessageFromDoc(change.doc);
+          setMessages((prev) =>
+            prev.map((msg) => (msg.id === next.id ? { ...msg, readBy: next.readBy } : msg))
+          );
+        });
+      }
+    );
+    return () => unsubscribe();
+  }, [monoidId]);
+
+  useEffect(() => {
+    if (!showReadCounts || !user?.uid || !monoidId) return;
+    const pending = messages.filter(
+      (msg) =>
+        msg.authorId !== user.uid &&
+        !(msg.readBy ?? []).includes(user.uid) &&
+        !markedRead.current.has(msg.id)
+    );
+    if (pending.length === 0) return;
+    pending.forEach((msg) => markedRead.current.add(msg.id));
+    setMessages((prev) =>
+      prev.map((msg) =>
+        pending.some((item) => item.id === msg.id)
+          ? { ...msg, readBy: [...(msg.readBy ?? []), user.uid] }
+          : msg
+      )
+    );
+    void markDocumentsRead(
+      pending.map((msg) => doc(db, 'monoids', monoidId, 'messages', msg.id)),
+      user.uid
+    );
+  }, [messages, monoidId, showReadCounts, user?.uid]);
 // 1. Load initial messages (oldest at top, newest at bottom)
 useEffect(() => {
   if (!monoidId) return;
@@ -676,10 +734,7 @@ const loadMoreMessages = async () => {
       return;
     }
 
-    const newMessages = snapshot.docs.map(doc => ({
-      id: doc.id,
-      ...doc.data()
-    } as ChatMessage));
+    const newMessages = snapshot.docs.map((entry) => normalizeMessageFromDoc(entry));
 
     // Save scroll position before update
     const prevScrollHeight = chatRef.current?.scrollHeight || 0;
@@ -970,19 +1025,8 @@ useEffect(() => {
     const q = query(collection(db, 'monoids', monoidId, 'messages'), orderBy('timestamp', 'asc'));
     const unsubscribe = onSnapshot(q, async (snapshot) => {
       if (!snapshot.empty) {
-        const msgs: ChatMessage[] = await Promise.all(
-          snapshot.docs.map(async (docSnapshot) => {
-            const data = docSnapshot.data();
-            return {
-              id: docSnapshot.id,
-              authorId: data.authorId,
-              nickname: data.nickname,
-              content: data.content,
-              timestamp: data.timestamp,
-              reactions: data.reactions || {},
-              attachments: parseAttachments(data.attachments),
-            } satisfies ChatMessage;
-          })
+        const msgs: ChatMessage[] = snapshot.docs.map((docSnapshot) =>
+          normalizeMessageFromDoc(docSnapshot)
         );
         setMessages(msgs);
        
@@ -1102,6 +1146,7 @@ const fetchUserNickname = async (userId: string): Promise<string> => {
         content: input.trim(),
         timestamp: serverTimestamp(),
         attachments: [],
+        readBy: [user.uid],
       });
   
       setInput('');
@@ -1117,6 +1162,7 @@ const fetchUserNickname = async (userId: string): Promise<string> => {
         timestamp: { toDate: () => new Date() },
         attachments: [],
         reactions: {},
+        readBy: [user.uid],
       } as ChatMessage]);
   
       // Scroll to bottom only if user is near the bottom
@@ -1271,6 +1317,7 @@ const fetchUserNickname = async (userId: string): Promise<string> => {
  
   return (
     <>
+    <ReadReceiptPrompt open={promptOpen} onChoose={chooseReadReceipts} />
     <SideMenu coinCount={coinCount} />
     <PageShell>
       <Sidebar>
@@ -1358,8 +1405,8 @@ const fetchUserNickname = async (userId: string): Promise<string> => {
 <ChatBox ref={chatRef}>
 {loadingMore && <div style={{ textAlign: 'center', padding: '10px' }}>Loading older messages...</div>}
   {messages.map((msg, index) => (
+    <MessageRow key={msg.id}>
     <Message 
-    key={msg.id}
     isNewest={index === messages.length - 1} // Highlights newest message at bottom
     onContextMenu={(e) => handleOpenOptions(e, msg.id)}
   >
@@ -1478,7 +1525,6 @@ const fetchUserNickname = async (userId: string): Promise<string> => {
           <AttachmentList attachments={msg.attachments} />
         </MessageContent>
       )}
-
       {/* Options Menu - Only for clicked message */}
       {showOptionsForMessage === msg.id && (
   <OptionsMenu
@@ -1524,6 +1570,12 @@ const fetchUserNickname = async (userId: string): Promise<string> => {
         </ReactionPicker>
       )}
     </Message>
+    <MessageReadCount
+      show={showReadCounts}
+      count={readerCount(msg.readBy, msg.authorId)}
+      isOwn={user?.uid === msg.authorId}
+    />
+    </MessageRow>
   ))}
 </ChatBox>
   <InputWrapper>

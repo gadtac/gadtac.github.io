@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import styled from "styled-components";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown from "./gadtac-markdown";
 import remarkMath from "remark-math";
 import remarkGfm from "remark-gfm";
 import rehypeKatex from "rehype-katex";
@@ -263,6 +263,10 @@ interface ProblemData {
   latexConstants?: Record<string, number>;
   latexTolerance?: number;
   ownerId?: string;
+  isPublic?: boolean;
+  linkAccess?: boolean;
+  allowUseInProblemSets?: boolean;
+  readers?: string[];
 }
 
 interface ScorePenaltyBoxProps {
@@ -362,8 +366,22 @@ export default function ViewProblem() {
         }
 
         const data = problemSnap.data() as ProblemData;
-
-        const missingFields: Record<string, unknown> = {};
+        const readerIds = Array.isArray(data.readers) ? data.readers : [];
+        if (
+          data.isPublic !== true &&
+          data.linkAccess !== true &&
+          data.allowUseInProblemSets !== true &&
+          data.ownerId !== userID &&
+          !readerIds.includes(userID ?? "")
+        ) {
+          setNotFound(true);
+          return;
+        }
+        const missingFields: {
+          numSolvers?: number;
+          numSubmissions?: number;
+          solvers?: string[];
+        } = {};
         if (data.numSolvers === undefined) missingFields.numSolvers = 0;
         if (data.numSubmissions === undefined) missingFields.numSubmissions = 0;
         if (data.solvers === undefined) missingFields.solvers = [];

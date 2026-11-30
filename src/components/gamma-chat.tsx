@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import styled from "styled-components";
 import {
@@ -26,6 +26,8 @@ import { ChatMessageBody } from "./chat-message-body";
 import { usePageTitle } from "../page-title";
 import AttachProblemWidget from "./attach-problem-widget";
 import { appendProblemLink } from "../game/attachable-problems";
+import { markDocumentsRead, parseReadBy, readerCount } from "../game/read-receipts";
+import { MessageReadCount, ReadReceiptPrompt, useReadReceiptPreference } from "./read-receipt-prompt";
 
 type Post = {
   id: string;
@@ -34,6 +36,7 @@ type Post = {
   authorNickname: string;
   timestamp: string;
   attachments: ReturnType<typeof parseAttachments>;
+  readBy: string[];
 };
 
 const Page = styled.main`
@@ -92,6 +95,7 @@ const Card = styled.article`
   border-radius: 16px;
   padding: 14px 16px;
   margin-bottom: 12px;
+  position: relative;
 `;
 
 const Meta = styled.div`
@@ -159,6 +163,8 @@ export default function GammaChat() {
   const [draft, setDraft] = useState("");
   const [commentText, setCommentText] = useState("");
   const [people, setPeople] = useState<Record<string, GammaPerson>>({});
+  const markedRead = useRef(new Set<string>());
+  const { promptOpen, enabled: showReadCounts, choose: chooseReadReceipts } = useReadReceiptPreference();
 
   useEffect(() => {
     if (!gammaId || !chatId) return;
@@ -185,6 +191,7 @@ export default function GammaChat() {
             authorNickname: entry.data().authorNickname || "user",
             timestamp: entry.data().timestamp || "",
             attachments: parseAttachments(entry.data().attachments),
+            readBy: parseReadBy(entry.data().readBy),
           }))
         );
         const nextLikes: Record<string, Set<string>> = {};
@@ -200,6 +207,29 @@ export default function GammaChat() {
 
     return () => unsubscribe();
   }, [gammaId, chatId]);
+
+  useEffect(() => {
+    if (!showReadCounts || !user?.uid || !gammaId || !chatId) return;
+    const pending = posts.filter(
+      (post) =>
+        post.authorUID !== user.uid &&
+        !(post.readBy ?? []).includes(user.uid) &&
+        !markedRead.current.has(post.id)
+    );
+    if (pending.length === 0) return;
+    pending.forEach((post) => markedRead.current.add(post.id));
+    setPosts((current) =>
+      current.map((post) =>
+        pending.some((item) => item.id === post.id)
+          ? { ...post, readBy: [...(post.readBy ?? []), user.uid] }
+          : post
+      )
+    );
+    void markDocumentsRead(
+      pending.map((post) => doc(db, "gammas", gammaId, "chats", chatId, "posts", post.id)),
+      user.uid
+    );
+  }, [chatId, gammaId, posts, showReadCounts, user?.uid]);
 
   useEffect(() => {
     if (!gammaId || !chatId || !openId) return;
@@ -239,6 +269,7 @@ export default function GammaChat() {
       authorUID: user.uid,
       authorNickname: profile?.data()?.nickname || "user",
       timestamp: new Date().toISOString(),
+      readBy: [user.uid],
     });
     setDraft("");
   };
@@ -283,6 +314,7 @@ export default function GammaChat() {
 
   return (
     <>
+      <ReadReceiptPrompt open={promptOpen} onChoose={chooseReadReceipts} />
       <SideMenu />
       <Page>
         <Back to={`/gammas/${gammaId}`}>← {gammaName}</Back>
@@ -305,6 +337,11 @@ export default function GammaChat() {
               <NameWithRole uid={post.authorUID} name={post.authorNickname} people={people} />
               <span>·</span>
               {post.timestamp ? new Date(post.timestamp).toLocaleString() : ""}
+              <MessageReadCount
+                show={showReadCounts}
+                count={readerCount(post.readBy, post.authorUID)}
+                isOwn={user?.uid === post.authorUID}
+              />
             </Meta>
             <Body>
               <ChatMessageBody content={post.context} />

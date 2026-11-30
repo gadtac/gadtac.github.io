@@ -25,7 +25,9 @@ import {
   type Course,
   type CourseItem,
 } from "../game/courses";
+import { syncCourseItemAccess } from "../game/course-item-access";
 import { RatedNickname } from "./rated-nickname";
+import ResourceShareDialog from "./resource-share-dialog";
 import SideMenu from "./sidemenu";
 
 type NoteOption = { id: string; title: string };
@@ -439,6 +441,7 @@ export default function Courses() {
   const [notes, setNotes] = useState<NoteOption[]>([]);
   const [localProblems, setLocalProblems] = useState<LocalOption[]>([]);
   const [myOpen, setMyOpen] = useState(false);
+  const [shareCourse, setShareCourse] = useState<Course | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState("");
@@ -456,6 +459,16 @@ export default function Courses() {
 
   useEffect(() => {
     let active = true;
+    const loadQuery = async <T,>(label: string, load: () => Promise<T>) => {
+      try {
+        return await load();
+      } catch (loadError) {
+        console.error(`Could not load ${label}:`, loadError);
+        const reason =
+          loadError instanceof Error ? loadError.message : String(loadError);
+        throw new Error(`${label}: ${reason}`);
+      }
+    };
     const load = async () => {
       if (!authReady) return;
       const current = auth.currentUser;
@@ -467,16 +480,52 @@ export default function Courses() {
         return;
       }
       setLoading(true);
+      setError("");
+      setCreateError("");
       try {
-        const [courseSnap, noteSnap, localSnap] = await Promise.all([
-          getDocs(collection(db, "courses")),
-          getDocs(query(collection(db, "notebooks"), where("owner", "==", current.uid))),
-          getDocs(query(collection(db, "localProblems"), where("ownerId", "==", current.uid))),
+        const queryErrors: string[] = [];
+        const [publicCourseSnap, ownedCourseSnap, sharedCourseSnap] = await Promise.all([
+          loadQuery("public courses", () =>
+            getDocs(query(collection(db, "courses"), where("isPublic", "==", true)))
+          ).catch((error) => {
+            queryErrors.push(error instanceof Error ? error.message : String(error));
+            return null;
+          }),
+          loadQuery("your courses", () =>
+            getDocs(query(collection(db, "courses"), where("ownerUID", "==", current.uid)))
+          ).catch((error) => {
+            queryErrors.push(error instanceof Error ? error.message : String(error));
+            return null;
+          }),
+          loadQuery("courses shared with you", () =>
+            getDocs(
+              query(
+                collection(db, "courses"),
+                where("sharedWith", "array-contains", current.uid)
+              )
+            )
+          ).catch((error) => {
+            queryErrors.push(error instanceof Error ? error.message : String(error));
+            return null;
+          }),
         ]);
+        const courseDocs = Array.from(
+          new Map(
+            [
+              ...(publicCourseSnap?.docs ?? []),
+              ...(ownedCourseSnap?.docs ?? []),
+              ...(sharedCourseSnap?.docs ?? []),
+            ]
+              .map((entry) => [entry.id, entry] as const)
+          ).values()
+        );
+        if (queryErrors.length > 0) {
+          setError(Array.from(new Set(queryErrors)).join(" | "));
+        }
 
         const ownerIds = [
           ...new Set(
-            courseSnap.docs
+            courseDocs
               .map((entry) => entry.data().ownerUID)
               .filter((id): id is string => typeof id === "string" && id.length > 0)
           ),
@@ -492,7 +541,7 @@ export default function Courses() {
           })
         );
 
-        const nextCourses = courseSnap.docs
+        const nextCourses = courseDocs
           .map((entry) => {
             const data = entry.data();
             const ownerUID = typeof data.ownerUID === "string" ? data.ownerUID : "";
@@ -517,37 +566,63 @@ export default function Courses() {
               items: parseCourseItems(data.items),
               createdAt: data.createdAt instanceof Timestamp ? data.createdAt.toMillis() : 0,
               isPublic: data.isPublic === true,
+              sharedWith: Array.isArray(data.sharedWith)
+                ? data.sharedWith.filter((uid): uid is string => typeof uid === "string")
+                : [],
+              linkAccess: data.linkAccess === true,
             } satisfies Course;
           })
           .sort((left, right) => right.createdAt - left.createdAt);
 
         if (!active) return;
         setCourses(nextCourses);
-        setNotes(
-          noteSnap.docs
-            .map((entry) => ({
-              id: entry.id,
-              title: typeof entry.data().title === "string" ? entry.data().title : "",
-            }))
-            .filter((note) => note.title.trim())
-            .sort((left, right) => left.title.localeCompare(right.title))
-        );
-        setLocalProblems(
-          localSnap.docs
-            .flatMap((entry) => {
-              const data = entry.data();
-              if (typeof data.title !== "string" || !data.title.trim()) return [];
-              return [
-                {
-                  id: entry.id,
-                  title: data.title,
-                  difficulty: typeof data.difficulty === "string" ? data.difficulty : "0",
-                  tags: normalizeProblemTags(data.tags),
-                },
-              ];
-            })
-            .sort((left, right) => left.title.localeCompare(right.title))
-        );
+        try {
+          const [noteSnap, localSnap] = await Promise.all([
+            loadQuery("your notes for the course editor", () =>
+              getDocs(query(collection(db, "notebooks"), where("owner", "==", current.uid)))
+            ),
+            loadQuery("your local problems for the course editor", () =>
+              getDocs(
+                query(collection(db, "localProblems"), where("ownerId", "==", current.uid))
+              )
+            ),
+          ]);
+          if (!active) return;
+          setNotes(
+            noteSnap.docs
+              .map((entry) => ({
+                id: entry.id,
+                title: typeof entry.data().title === "string" ? entry.data().title : "",
+              }))
+              .filter((note) => note.title.trim())
+              .sort((left, right) => left.title.localeCompare(right.title))
+          );
+          setLocalProblems(
+            localSnap.docs
+              .flatMap((entry) => {
+                const data = entry.data();
+                if (typeof data.title !== "string" || !data.title.trim()) return [];
+                return [
+                  {
+                    id: entry.id,
+                    title: data.title,
+                    difficulty: typeof data.difficulty === "string" ? data.difficulty : "0",
+                    tags: normalizeProblemTags(data.tags),
+                  },
+                ];
+              })
+              .sort((left, right) => left.title.localeCompare(right.title))
+          );
+        } catch (itemLoadError) {
+          console.error("Could not load course editor item options:", itemLoadError);
+          if (active) {
+            setCreateError(
+              itemLoadError instanceof Error
+                ? itemLoadError.message
+                : t("courses.loadError")
+            );
+          }
+        }
       } catch (loadError) {
         console.error(loadError);
         if (active) {
@@ -565,6 +640,12 @@ export default function Courses() {
 
   const myCourses = courses.filter((course) => course.ownerUID === user?.uid);
   const publicCourses = courses.filter((course) => course.isPublic);
+  const sharedCourses = courses.filter(
+    (course) =>
+      !course.isPublic &&
+      course.ownerUID !== user?.uid &&
+      course.sharedWith?.includes(user?.uid ?? "")
+  );
   const selectedKeys = useMemo(() => new Set(items.map(courseItemKey)), [items]);
   const matchingNotes = notes.filter((note) => matchesQuery(note.title, noteQuery));
   const matchingProblems = localProblems.filter((problem) =>
@@ -648,7 +729,14 @@ export default function Courses() {
       };
 
       if (editingId) {
-        await updateDoc(doc(db, "courses", editingId), shared);
+        const previousItems =
+          courses.find((course) => course.id === editingId)?.items ?? [];
+        await syncCourseItemAccess(
+          user.uid,
+          editingId,
+          [...previousItems, ...items],
+          shared
+        );
         setCourses((current) =>
           current.map((course) =>
             course.id === editingId
@@ -667,6 +755,7 @@ export default function Courses() {
           ...shared,
           createdAt: serverTimestamp(),
         });
+        await syncCourseItemAccess(user.uid, ref.id, items);
         setCourses((current) => [
           {
             id: ref.id,
@@ -674,6 +763,7 @@ export default function Courses() {
             ...shared,
             items,
             createdAt,
+            linkAccess: false,
           },
           ...current,
         ]);
@@ -695,7 +785,9 @@ export default function Courses() {
     const nextPublic = !course.isPublic;
     setPublishingId(course.id);
     try {
-      await updateDoc(doc(db, "courses", course.id), { isPublic: nextPublic });
+      await syncCourseItemAccess(user.uid, course.id, [], {
+        isPublic: nextPublic,
+      });
       setCourses((current) =>
         current.map((entry) =>
           entry.id === course.id ? { ...entry, isPublic: nextPublic } : entry
@@ -765,6 +857,29 @@ export default function Courses() {
                 ))}
               </PublicList>
             )}
+            {sharedCourses.length > 0 && (
+              <>
+                <FeedHeader>
+                  <FeedTitle>{t("courses.sharedWithMe")}</FeedTitle>
+                </FeedHeader>
+                <PublicList>
+                  {sharedCourses.map((course) => (
+                    <PublicCard key={course.id}>
+                      <PublicInfo>
+                        <PublicTitle to={`/courses/${course.id}`}>{course.name}</PublicTitle>
+                        <PublicMeta>
+                          <RatedNickname uid={course.ownerUID} name={course.ownerName} />
+                          {itemCounts(course)}
+                        </PublicMeta>
+                      </PublicInfo>
+                      <PrimaryButton type="button" onClick={() => navigate(`/courses/${course.id}`)}>
+                        {t("courses.open")}
+                      </PrimaryButton>
+                    </PublicCard>
+                  ))}
+                </PublicList>
+              </>
+            )}
           </>
         )}
       </Page>
@@ -817,6 +932,15 @@ export default function Courses() {
                             </CompactButton>
                             <CompactButton type="button" onClick={() => openEdit(course)}>
                               {t("courses.edit")}
+                            </CompactButton>
+                            <CompactButton
+                              type="button"
+                              onClick={() => {
+                                setShareCourse(course);
+                                setMyOpen(false);
+                              }}
+                            >
+                              {t("courses.sharePrivately")}
                             </CompactButton>
                           </VisibilityCell>
                         </td>
@@ -988,6 +1112,41 @@ export default function Courses() {
             </PrimaryButton>
           </Modal>
         </ModalBackdrop>
+      )}
+      {shareCourse && (
+        <ResourceShareDialog
+          collectionName="courses"
+          resourceId={shareCourse.id}
+          resourceTitle={shareCourse.name}
+          resourcePath={`/courses/${encodeURIComponent(shareCourse.id)}`}
+          sharedWith={shareCourse.sharedWith ?? []}
+          linkAccess={shareCourse.linkAccess === true}
+          onSharedWithChange={(uids) => {
+            setCourses((current) =>
+              current.map((course) =>
+                course.id === shareCourse.id
+                  ? { ...course, sharedWith: uids }
+                  : course
+              )
+            );
+            setShareCourse((current) =>
+              current?.id === shareCourse.id ? { ...current, sharedWith: uids } : current
+            );
+          }}
+          onLinkAccessChange={(enabled) => {
+            setCourses((current) =>
+              current.map((course) =>
+                course.id === shareCourse.id ? { ...course, linkAccess: enabled } : course
+              )
+            );
+            setShareCourse((current) =>
+              current?.id === shareCourse.id
+                ? { ...current, linkAccess: enabled }
+                : current
+            );
+          }}
+          onClose={() => setShareCourse(null)}
+        />
       )}
     </>
   );

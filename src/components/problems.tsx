@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { collection, query, where, getDocs, getDoc, doc, updateDoc, arrayUnion, increment, Timestamp, runTransaction, addDoc, onSnapshot, setDoc, deleteDoc } from 'firebase/firestore';
 import { buildSolveReward } from '../game/economy';
 import { db } from '../firebase';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown from './gadtac-markdown';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';

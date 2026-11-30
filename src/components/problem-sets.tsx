@@ -21,6 +21,7 @@ import { isNamelessScholarName, NAMELESS_SCHOLAR } from "../game/nameless-schola
 import { normalizeProblemTags } from "../game/problem-tags";
 import { DIFFICULTY_COLORS, displayDifficulty } from "../game/difficulty";
 import { RatedNickname } from "./rated-nickname";
+import ResourceShareDialog from "./resource-share-dialog";
 import SideMenu from "./sidemenu";
 
 type VoteValue = -1 | 1;
@@ -45,6 +46,8 @@ type ProblemSet = {
   downvotes: number;
   currentUserVote: VoteValue | null;
   isPublic: boolean;
+  sharedWith?: string[];
+  linkAccess?: boolean;
 };
 
 const Page = styled.main`
@@ -312,7 +315,7 @@ const ProblemTagList = styled.div`
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transition: opacity 140ms ease, visibility 0s linear 450ms;
+  transition: opacity 140ms ease, visibility 0s linear 350ms;
 
   ${ProblemEntry}:hover & {
     opacity: 1;
@@ -652,6 +655,7 @@ export default function ProblemSets() {
   const [error, setError] = useState("");
   const [createError, setCreateError] = useState("");
   const [problemSets, setProblemSets] = useState<ProblemSet[]>([]);
+  const [shareSet, setShareSet] = useState<ProblemSet | null>(null);
   const [gadtacProblems, setGadtacProblems] = useState<ProblemSetProblem[]>([]);
   const [localProblems, setLocalProblems] = useState<ProblemSetProblem[]>([]);
   const [activeSetId, setActiveSetId] = useState<string | null>(searchParams.get("open"));
@@ -686,16 +690,33 @@ export default function ProblemSets() {
       setLoading(true);
       setError("");
       try {
-        const [setsSnapshot, gadtacSnapshot, localSnapshot] = await Promise.all([
-          getDocs(collection(db, "problemSets")),
+        const [publicSetsSnapshot, ownedSetsSnapshot, sharedSetsSnapshot, gadtacSnapshot, localSnapshot, linkedSetSnapshot] =
+          await Promise.all([
+          getDocs(query(collection(db, "problemSets"), where("isPublic", "==", true))),
+          getDocs(query(collection(db, "problemSets"), where("ownerUID", "==", user.uid))),
+          getDocs(query(collection(db, "problemSets"), where("sharedWith", "array-contains", user.uid))),
           getDocs(collection(db, "problems")),
           getDocs(query(collection(db, "localProblems"), where("ownerId", "==", user.uid))),
+          searchParams.get("open")
+            ? getDoc(doc(db, "problemSets", searchParams.get("open")!))
+            : Promise.resolve(null),
         ]);
+        const setDocs = Array.from(
+          new Map(
+            [
+              ...publicSetsSnapshot.docs,
+              ...ownedSetsSnapshot.docs,
+              ...sharedSetsSnapshot.docs,
+              ...(linkedSetSnapshot?.exists() ? [linkedSetSnapshot] : []),
+            ]
+              .map((setDoc) => [setDoc.id, setDoc] as const)
+          ).values()
+        );
         if (!active) return;
 
         const ownerIds = [
           ...new Set(
-            setsSnapshot.docs
+            setDocs
               .map((setDoc) => setDoc.data().ownerUID)
               .filter((ownerUID): ownerUID is string => typeof ownerUID === "string" && ownerUID.length > 0)
           ),
@@ -711,7 +732,7 @@ export default function ProblemSets() {
           })
         );
 
-        const sets = setsSnapshot.docs
+        const sets = setDocs
           .map((setDoc) => {
             const data = setDoc.data();
             const ownerUID = typeof data.ownerUID === "string" ? data.ownerUID : "";
@@ -720,8 +741,10 @@ export default function ProblemSets() {
             const ownerName =
               liveName ||
               (storedName && !isNamelessScholarName(storedName) ? storedName : NAMELESS_SCHOLAR);
-            const isPublic = data.isPublic !== false;
-            const patch: Record<string, unknown> = {};
+            const isPublic =
+              data.isPublic === true ||
+              (ownerUID === user.uid && !Object.prototype.hasOwnProperty.call(data, "isPublic"));
+            const patch: { isPublic?: boolean; ownerName?: string } = {};
             if (ownerUID === user.uid && !Object.prototype.hasOwnProperty.call(data, "isPublic")) {
               patch.isPublic = true;
             }
@@ -746,12 +769,16 @@ export default function ProblemSets() {
               downvotes: typeof data.downvotes === "number" ? data.downvotes : 0,
               currentUserVote: null,
               isPublic,
+              sharedWith: Array.isArray(data.sharedWith)
+                ? data.sharedWith.filter((uid): uid is string => typeof uid === "string")
+                : [],
+              linkAccess: data.linkAccess === true,
             };
           })
           .sort((left, right) => right.createdAt - left.createdAt);
 
         const setsWithVotes = await Promise.all(sets.map(async (set) => {
-          if (set.ownerUID === user.uid) return set;
+          if (set.ownerUID === user.uid || !set.isPublic) return set;
           const voteSnapshot = await getDoc(doc(db, "problemSets", set.id, "votes", user.uid));
           const value = voteSnapshot.data()?.value;
           return {
@@ -804,7 +831,7 @@ export default function ProblemSets() {
     return () => {
       active = false;
     };
-  }, [authReady, user]);
+  }, [authReady, user, searchParams]);
 
   const closeCreateModal = () => {
     setCreateModalOpen(false);
@@ -933,6 +960,8 @@ export default function ProblemSets() {
           downvotes: 0,
           currentUserVote: null,
           isPublic: publishOnCreate,
+          sharedWith: [],
+          linkAccess: false,
         },
         ...current,
       ]);
@@ -952,7 +981,7 @@ export default function ProblemSets() {
   };
 
   const castVote = async (set: ProblemSet, vote: VoteValue) => {
-    if (!user || set.ownerUID === user.uid || votingSetId) return;
+    if (!user || set.ownerUID === user.uid || !set.isPublic || votingSetId) return;
 
     setVotingSetId(set.id);
     setError("");
@@ -1042,8 +1071,14 @@ export default function ProblemSets() {
 
   const activeSet = problemSets.find((set) => set.id === activeSetId);
   const myProblemSets = problemSets.filter((set) => set.ownerUID === user?.uid);
+  const sharedProblemSets = problemSets.filter(
+    (set) =>
+      !set.isPublic &&
+      set.ownerUID !== user?.uid &&
+      set.sharedWith?.includes(user?.uid ?? "")
+  );
   const publicProblemSets = problemSets
-    .filter((set) => set.isPublic !== false)
+    .filter((set) => set.isPublic)
     .sort((left, right) => sortMode === "recent"
       ? right.createdAt - left.createdAt
       : (right.upvotes - right.downvotes) - (left.upvotes - left.downvotes)
@@ -1204,10 +1239,44 @@ export default function ProblemSets() {
                 ))}
               </PublicSetList>
             )}
+            {sharedProblemSets.length > 0 && (
+              <>
+                <FeedHeader>
+                  <FeedTitle>{t("problemSets.sharedWithMe")}</FeedTitle>
+                </FeedHeader>
+                <PublicSetList>
+                  {sharedProblemSets.map((set) => (
+                    <PublicSetCard key={set.id}>
+                      <PublicSetInfo>
+                        <PublicSetTitle
+                          type="button"
+                          aria-expanded={activeSetId === set.id}
+                          onClick={() => setActiveSetId((current) => current === set.id ? null : set.id)}
+                        >
+                          {set.name}
+                        </PublicSetTitle>
+                        <PublicSetMeta>
+                          <RatedNickname uid={set.ownerUID} name={set.ownerName} />
+                          {t("problemSets.byAuthor", {
+                            count: set.problems.length,
+                            plural: set.problems.length === 1 ? "" : "s",
+                          })}
+                        </PublicSetMeta>
+                      </PublicSetInfo>
+                    </PublicSetCard>
+                  ))}
+                </PublicSetList>
+              </>
+            )}
           </>
         )}
 
-        {activeSet && activeSet.isPublic && !mySetsModalOpen && (
+        {activeSet &&
+          (activeSet.isPublic ||
+            activeSet.linkAccess ||
+            activeSet.ownerUID === user?.uid ||
+            activeSet.sharedWith?.includes(user?.uid ?? "")) &&
+          !mySetsModalOpen && (
           <DetailPanel>
             <DetailHeader>
               <DetailTitle>{activeSet.name}</DetailTitle>
@@ -1295,6 +1364,15 @@ export default function ProblemSets() {
                         : selectedMySet.isPublic
                           ? t("problemSets.unpublish")
                           : t("problemSets.publish")}
+                    </CompactButton>
+                    <CompactButton
+                          type="button"
+                          onClick={() => {
+                            setShareSet(selectedMySet);
+                            setMySetsModalOpen(false);
+                          }}
+                    >
+                          {t("problemSets.sharePrivately")}
                     </CompactButton>
                   </VisibilityCell>
                 </DetailHeader>
@@ -1454,6 +1532,39 @@ export default function ProblemSets() {
             </ModalFooter>
           </Modal>
         </ModalBackdrop>
+      )}
+      {shareSet && (
+        <ResourceShareDialog
+          collectionName="problemSets"
+          resourceId={shareSet.id}
+          resourceTitle={shareSet.name}
+          resourcePath={`/problem-sets?open=${encodeURIComponent(shareSet.id)}`}
+          sharedWith={shareSet.sharedWith ?? []}
+          linkAccess={shareSet.linkAccess === true}
+          onSharedWithChange={(uids) => {
+            setProblemSets((current) =>
+              current.map((set) =>
+                set.id === shareSet.id ? { ...set, sharedWith: uids } : set
+              )
+            );
+            setShareSet((current) =>
+              current?.id === shareSet.id ? { ...current, sharedWith: uids } : current
+            );
+          }}
+          onLinkAccessChange={(enabled) => {
+            setProblemSets((current) =>
+              current.map((set) =>
+                set.id === shareSet.id ? { ...set, linkAccess: enabled } : set
+              )
+            );
+            setShareSet((current) =>
+              current?.id === shareSet.id
+                ? { ...current, linkAccess: enabled }
+                : current
+            );
+          }}
+          onClose={() => setShareSet(null)}
+        />
       )}
     </>
   );

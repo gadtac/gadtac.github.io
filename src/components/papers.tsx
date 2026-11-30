@@ -4,7 +4,7 @@ import { auth, db } from "../firebase";
 import SideMenu from "./sidemenu";
 import { useNavigate } from "react-router-dom";
 import { doc, getDoc, collection, query, where, or, writeBatch, deleteDoc, getDocs, addDoc, serverTimestamp, onSnapshot, updateDoc } from "firebase/firestore";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown from "./gadtac-markdown";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import styled from "styled-components";
+import { normalizeTexDelimiters } from "../game/latex-markdown";
+import { DROPDOWN_CLOSE_DELAY_MS } from "../game/dropdown";
 
 export type MarkdownPatch = {
   text: string;
@@ -15,7 +17,7 @@ export type MarkdownPatcher = (
 ) => MarkdownPatch;
 
 export function preparePreviewMarkdown(value: string) {
-  return value.replace(/<hr\s*\/?\s*>/gi, "\n\n---\n\n");
+  return normalizeTexDelimiters(value.replace(/<hr\s*\/?\s*>/gi, "\n\n---\n\n"));
 }
 
 function wrapInline(
@@ -335,7 +337,7 @@ export default function MarkdownToolbar({ disabled, onApply }: MarkdownToolbarPr
 
   const scheduleClose = () => {
     if (closeTimer.current) window.clearTimeout(closeTimer.current);
-    closeTimer.current = window.setTimeout(() => setTableOpen(false), 160);
+    closeTimer.current = window.setTimeout(() => setTableOpen(false), DROPDOWN_CLOSE_DELAY_MS);
   };
 
   useEffect(() => {

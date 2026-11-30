@@ -7,9 +7,10 @@ import {
   Timestamp,
 } from "firebase/firestore";
 import styled from "styled-components";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown from "./gadtac-markdown";
 import remarkMath from "remark-math";
 import remarkGfm from "remark-gfm";
+import remarkBreaks from "remark-breaks";
 import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 import { auth, db } from "../firebase";
@@ -24,6 +25,7 @@ import {
   type Course,
   type CourseItem,
 } from "../game/courses";
+import { syncCourseItemAccess } from "../game/course-item-access";
 import { RatedNickname } from "./rated-nickname";
 import SideMenu from "./sidemenu";
 
@@ -197,19 +199,12 @@ function NoteMarkdown({ source }: { source: string }) {
   const cleaned = stripPearlMarkers(source);
   return (
     <MarkdownBody>
-      {cleaned.split("\n").map((line, index) =>
-        line.trim() === "" ? (
-          <br key={index} />
-        ) : (
-          <ReactMarkdown
-            key={index}
-            remarkPlugins={[remarkMath, remarkGfm]}
-            rehypePlugins={[rehypeKatex]}
-          >
-            {line}
-          </ReactMarkdown>
-        )
-      )}
+      <ReactMarkdown
+        remarkPlugins={[remarkMath, remarkGfm, remarkBreaks]}
+        rehypePlugins={[rehypeKatex]}
+      >
+        {cleaned}
+      </ReactMarkdown>
     </MarkdownBody>
   );
 }
@@ -252,7 +247,16 @@ export default function CoursePage() {
         const data = snapshot.data();
         const ownerUID = typeof data.ownerUID === "string" ? data.ownerUID : "";
         const isPublic = data.isPublic === true;
-        if (!isPublic && ownerUID !== auth.currentUser?.uid) {
+        const sharedWith = Array.isArray(data.sharedWith)
+          ? data.sharedWith.filter((uid): uid is string => typeof uid === "string")
+          : [];
+        const linkAccess = data.linkAccess === true;
+        if (
+          !isPublic &&
+          !linkAccess &&
+          ownerUID !== auth.currentUser?.uid &&
+          !sharedWith.includes(auth.currentUser?.uid ?? "")
+        ) {
           if (active) setForbidden(true);
           return;
         }
@@ -265,7 +269,16 @@ export default function CoursePage() {
           items: parseCourseItems(data.items),
           createdAt: data.createdAt instanceof Timestamp ? data.createdAt.toMillis() : 0,
           isPublic,
+          sharedWith,
+          linkAccess,
         };
+        if (ownerUID && ownerUID === auth.currentUser?.uid) {
+          try {
+            await syncCourseItemAccess(ownerUID, snapshot.id);
+          } catch (syncError) {
+            console.error("Could not sync course item access:", syncError);
+          }
+        }
         if (active) setCourse(loaded);
 
         const progressUid = auth.currentUser?.uid;

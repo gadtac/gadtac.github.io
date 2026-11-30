@@ -10,7 +10,8 @@ import {
 } from "firebase/firestore";
 import { db } from "../firebase";
 import { displayDifficulty } from "./difficulty";
-import { BADGE_BY_ID, computeRating, earnedBadgeIds, ratingStatus } from "./rating";
+import { BADGE_BY_ID, computeRating, earnedBadgeIds, ratingStatus, storedRatingStatusField } from "./rating";
+import { inspectRatingIntegrity, reportRatingMismatch } from "./mismatch-report";
 import { getUserDocument } from "../user-document";
 import { invalidateRatingCache } from "./rating-cache";
 
@@ -118,8 +119,19 @@ export async function syncUserProgress(
     contributionCount,
   });
   const badges = earnedBadgeIds(solved.length, streak);
+  const mismatch = inspectRatingIntegrity({
+    storedRating: data.rating,
+    storedStatus: storedRatingStatusField(data as Record<string, unknown>),
+    computedRating: breakdown.rating,
+  });
+  if (mismatch) void reportRatingMismatch(uid, mismatch);
+  const storedRating =
+    typeof data.rating === "number" && Number.isFinite(data.rating)
+      ? Math.floor(data.rating)
+      : breakdown.rating;
+  const ratingToKeep = mismatch?.inflated ? storedRating : breakdown.rating;
   const patch = {
-    rating: breakdown.rating,
+    rating: ratingToKeep,
     createdProblemCount,
     contributionCount,
     badges,
@@ -194,6 +206,7 @@ export async function syncUserProgress(
   syncedThisSession.add(uid);
   return {
     ...breakdown,
+    rating: ratingToKeep,
     badges,
     createdProblemCount,
     contributionCount,

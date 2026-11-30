@@ -19,7 +19,9 @@ import {
   earnedBadgeIds,
   ratingColor as colorForRating,
   ratingStatus as statusForRating,
+  storedRatingStatusField,
 } from "../game/rating";
+import { inspectRatingIntegrity, reportRatingMismatch } from "../game/mismatch-report";
 import { syncUserProgress } from "../game/user-progress";
 import { RatedNickname } from "./rated-nickname";
 import { AffiliationFields } from "./affiliation-fields";
@@ -626,11 +628,25 @@ const Profile = () => {
               ? loaded.streak
               : 0;
         const nextBadges = earnedBadgeIds(solved.length, streak);
+        const mismatch = inspectRatingIntegrity({
+          storedRating: loaded.rating,
+          storedStatus: storedRatingStatusField(rawData as Record<string, unknown>),
+          computedRating: breakdown.rating,
+        });
+        if (mismatch) {
+          void reportRatingMismatch(profileUid, mismatch);
+        }
+        const displayRating =
+          typeof progress?.rating === "number"
+            ? progress.rating
+            : typeof loaded.rating === "number" && Number.isFinite(loaded.rating)
+              ? Math.floor(loaded.rating)
+              : breakdown.rating;
 
         if (cancelled) return;
-        setRating(breakdown.rating);
-        setRatingColor(colorForRating(breakdown.rating));
-        setRatingStatus(statusForRating(breakdown.rating));
+        setRating(displayRating);
+        setRatingColor(colorForRating(displayRating));
+        setRatingStatus(statusForRating(displayRating));
         setBadgeIds(nextBadges);
         setUserData({ ...loaded, id: profileUid });
         setSolvedProblems(summaries);

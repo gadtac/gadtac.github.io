@@ -2,7 +2,8 @@ import { useEffect, useState, type FormEvent } from "react";
 import styled from "styled-components";
 import { Link } from "react-router-dom";
 import SideMenu from "./sidemenu";
-import { auth } from "../firebase";
+import { collection, getDocs } from "firebase/firestore";
+import { auth, db } from "../firebase";
 import { getUserDocument } from "../user-document";
 import { backfillAllUserProgress } from "../game/user-progress";
 import {
@@ -140,6 +141,16 @@ export default function Admin() {
   const [contentBody, setContentBody] = useState("");
   const [contentBusy, setContentBusy] = useState(false);
   const [contentStatus, setContentStatus] = useState("");
+  const [mismatchReports, setMismatchReports] = useState<
+    {
+      id: string;
+      summary: string;
+      suspectUid: string;
+      storedRating: number | null;
+      computedRating: number | null;
+      timestamp: string;
+    }[]
+  >([]);
 
   useEffect(() => {
     const loadAdminStatus = async () => {
@@ -175,6 +186,34 @@ export default function Admin() {
       .catch((error: unknown) => {
         console.error("Error loading admin content:", error);
         if (active) setContentStatus("Could not load existing content pages.");
+      });
+    return () => {
+      active = false;
+    };
+  }, [isAdmin]);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    let active = true;
+    getDocs(collection(db, "mismatchReports"))
+      .then((snapshot) => {
+        if (!active) return;
+        const reports = snapshot.docs.map((entry) => {
+          const data = entry.data();
+          return {
+            id: entry.id,
+            summary: typeof data.summary === "string" ? data.summary : entry.id,
+            suspectUid: typeof data.suspectUid === "string" ? data.suspectUid : "",
+            storedRating: typeof data.storedRating === "number" ? data.storedRating : null,
+            computedRating: typeof data.computedRating === "number" ? data.computedRating : null,
+            timestamp: typeof data.timestamp === "string" ? data.timestamp : "",
+          };
+        });
+        reports.sort((left, right) => right.timestamp.localeCompare(left.timestamp));
+        setMismatchReports(reports);
+      })
+      .catch((error: unknown) => {
+        console.error("Error loading mismatch reports:", error);
       });
     return () => {
       active = false;
@@ -336,6 +375,32 @@ export default function Admin() {
                 {backfillBusy ? "Updating users..." : "Give ratings and badges to all users"}
               </AdminButton>
               {backfillStatus && <Status style={{ marginTop: 16 }}>{backfillStatus}</Status>}
+              <Title style={{ marginTop: 32 }}>Suspected rating mismatches</Title>
+              {mismatchReports.length > 0 ? (
+                <ContentList>
+                  {mismatchReports.map((report) => (
+                    <div
+                      key={report.id}
+                      style={{
+                        padding: 14,
+                        border: "1px solid #2d3742",
+                        borderRadius: 8,
+                      }}
+                    >
+                      <strong>{report.summary}</strong>
+                      <Status style={{ margin: "8px 0 0" }}>
+                        {report.suspectUid}
+                        {report.storedRating !== null && report.computedRating !== null
+                          ? ` · stored ${report.storedRating} → computed ${report.computedRating}`
+                          : ""}
+                        {report.timestamp ? ` · ${report.timestamp}` : ""}
+                      </Status>
+                    </div>
+                  ))}
+                </ContentList>
+              ) : (
+                <Status>No rating mismatches reported.</Status>
+              )}
             </>
           )}
         </Panel>
