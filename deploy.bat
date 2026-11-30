@@ -49,7 +49,7 @@ if errorlevel 1 (
 set RUN_ID=
 for /L %%N in (1,1,18) do (
   if "!RUN_ID!"=="" (
-    timeout /t 4 /nobreak >nul
+    ping -n 5 127.0.0.1 >nul
     for /f "usebackq delims=" %%I in (`gh run list --workflow "Deploy to GitHub Pages" --commit %SHA% --json databaseId --jq ".[0].databaseId // empty"`) do set RUN_ID=%%I
   )
 )
@@ -71,7 +71,7 @@ echo Checking that gadtac.github.io is serving this commit...
 set OK=0
 for /L %%N in (1,1,24) do (
   if !OK! EQU 0 (
-    timeout /t 5 /nobreak >nul
+    ping -n 6 127.0.0.1 >nul
     for /f "usebackq delims=" %%L in (`curl.exe -sS -H "Cache-Control: no-cache" "https://gadtac.github.io/deploy.txt?t=!RANDOM!%%N"`) do (
       if "%%L"=="%SHA%" set OK=1
     )
