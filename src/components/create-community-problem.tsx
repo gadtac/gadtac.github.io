@@ -111,6 +111,18 @@ const TextArea = styled.textarea`
   font-family: "Courier New", Courier, monospace;
 `;
 
+const ExampleAnswerArea = styled.textarea`
+  width: 100%;
+  min-height: 100px;
+  padding: 10px;
+  border: 1px solid #45515e;
+  border-radius: 8px;
+  background: #0b0f14;
+  color: white;
+  font: inherit;
+  resize: vertical;
+`;
+
 const Select = styled.select`
   width: 100%;
   padding: 10px;
@@ -203,6 +215,8 @@ export default function CreateCommunityProblem() {
   usePageTitle(name);
   const [statement, setStatement] = useState("");
   const [answer, setAnswer] = useState("");
+  const [problemType, setProblemType] = useState<"problem" | "challenge">("problem");
+  const [exampleAnswer, setExampleAnswer] = useState("");
   const [answerType, setAnswerType] = useState<AnswerType>("str");
   const [latexVariables, setLatexVariables] = useState("x, y");
   const [latexConstants, setLatexConstants] = useState(formatConstantMap(DEFAULT_LATEX_CONSTANTS));
@@ -275,6 +289,8 @@ export default function CreateCommunityProblem() {
         setName(typeof data.name === "string" ? data.name : "");
         setStatement(typeof data.statement === "string" ? data.statement : "");
         setAnswer(typeof data.answer === "string" ? data.answer : "");
+        setProblemType(data.isChallenge === true ? "challenge" : "problem");
+        setExampleAnswer(typeof data.exampleAnswer === "string" ? data.exampleAnswer : "");
         setAnswerType(
           answerTypes.includes(data.answerType as AnswerType) ? (data.answerType as AnswerType) : "str"
         );
@@ -365,6 +381,8 @@ export default function CreateCommunityProblem() {
           statement: statement.trim(),
           answer: trimmedAnswer,
           answerType,
+          isChallenge: problemType === "challenge",
+          exampleAnswer: problemType === "challenge" ? exampleAnswer.trim() : "",
           ...latexFields,
           difficulty,
           tags,
@@ -390,6 +408,8 @@ export default function CreateCommunityProblem() {
         statement: statement.trim(),
         answer: trimmedAnswer,
         answerType,
+        isChallenge: problemType === "challenge",
+        exampleAnswer: problemType === "challenge" ? exampleAnswer.trim() : "",
         ...latexFields,
         difficulty,
         tags,
@@ -442,6 +462,28 @@ export default function CreateCommunityProblem() {
                 required
               />
             </Field>
+            <Field>
+              Problem type
+              <Select
+                value={problemType}
+                onChange={(event) =>
+                  setProblemType(event.target.value as "problem" | "challenge")
+                }
+              >
+                <option value="problem">Problem</option>
+                <option value="challenge">Challenge</option>
+              </Select>
+            </Field>
+            {problemType === "challenge" && (
+              <Field>
+                Example answer
+                <ExampleAnswerArea
+                  value={exampleAnswer}
+                  onChange={(event) => setExampleAnswer(event.target.value)}
+                  placeholder="An example response shown to Challenge submitters..."
+                />
+              </Field>
+            )}
             <Field>
               Answer type
               <Select

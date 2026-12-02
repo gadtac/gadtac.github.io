@@ -1,11 +1,20 @@
-import { RouterProvider, createBrowserRouter } from "react-router-dom";
+import {
+  Navigate,
+  Outlet,
+  RouterProvider,
+  createBrowserRouter,
+  useLocation,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from "react-router-dom";
 import Layout from "./components/layout";
 import Home from "./routes/home";
 import Login from "./routes/login";
 import CreateAccount from "./routes/create-account";
 import { createGlobalStyle, styled } from "styled-components";
 import reset from "styled-reset";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import LoadingScreen from "./components/loading-screen";
 import { auth } from "./firebase";
 import CodePrinter from "./components/code-printer";
@@ -21,7 +30,6 @@ import ProblemSets from "./components/problem-sets";
 import Courses from "./components/courses";
 import CoursePage from "./components/course";
 import Monoids from "./components/monoid";
-import CreateLocalProblem from "./components/create-local-problem";
 import ViewProblem from "./components/view-local-problem";
 import LocalProblemCommunity from "./components/local-problem-community";
 import Notes from "./components/notes";
@@ -29,8 +37,6 @@ import Contests from "./components/contests";
 import ContestPage from "./components/contest";
 import RegisterContest from "./components/register-contest";
 import Papers from "./components/papers";
-import Challenges from "./components/challenges";
-import Challenge from "./components/challenge";
 import CreateProblem from "./components/create-problem";
 import CreateCommunityProblem from "./components/create-community-problem";
 import Gammas from "./components/gammas";
@@ -48,6 +54,8 @@ import ContentPage from "./routes/content-page";
 import PrivacyPolicy from "./routes/privacy-policy";
 import { LanguageProvider } from "./language";
 import { DocumentTitle } from "./page-title";
+import { DesktopWidgetProvider } from "./components/desktop-widgets";
+import { ReadingFontProvider } from "./reading-font";
 const withFooter = (page: ReactNode) => (
   <>
     {page}
@@ -59,9 +67,86 @@ const protectedPage = (page: ReactNode) =>
 const protectedAppPage = (page: ReactNode) =>
   withFooter(<ProtectedRoute>{page}</ProtectedRoute>);
 
+function LegacyLocalProblemEditorRedirect() {
+  const { projectId } = useParams<{ projectId?: string }>();
+  const [searchParams] = useSearchParams();
+  const params = new URLSearchParams({ localProblem: projectId || "new" });
+  const editToken = searchParams.get("edit");
+  if (editToken) params.set("edit", editToken);
+  return <Navigate replace to={`/notes?${params.toString()}`} />;
+}
+
+function LegacyChallengeRedirect() {
+  const { challengeId } = useParams<{ challengeId?: string }>();
+  return (
+    <Navigate
+      replace
+      to={`/problems/challenge-${encodeURIComponent(challengeId || "")}`}
+    />
+  );
+}
+
+function ApplicationShell() {
+  const embedded = window.self !== window.top;
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const fractalMode =
+    searchParams.get("fractal") === "1" ||
+    document.documentElement.dataset.fractalView === "true";
+
+  useLayoutEffect(() => {
+    if (embedded) {
+      document.documentElement.dataset.widgetView = "true";
+      if (fractalMode) {
+        document.documentElement.dataset.fractalView = "true";
+      } else {
+        delete document.documentElement.dataset.fractalView;
+      }
+    } else {
+      delete document.documentElement.dataset.widgetView;
+      delete document.documentElement.dataset.fractalView;
+    }
+  }, [embedded, fractalMode]);
+
+  useEffect(() => {
+    if (!embedded || !fractalMode) return;
+    window.parent.postMessage(
+      { type: "gadtac-fractal-location", href: window.location.href },
+      window.location.origin
+    );
+  }, [embedded, fractalMode, location.hash, location.pathname, location.search]);
+
+  useEffect(() => {
+    if (!embedded) return;
+    const params = new URLSearchParams(location.search);
+    let changed = false;
+    if (params.get("widget") !== "1") {
+      params.set("widget", "1");
+      changed = true;
+    }
+    if (fractalMode && params.get("fractal") !== "1") {
+      params.set("fractal", "1");
+      changed = true;
+    }
+    if (!changed) return;
+    navigate(`${location.pathname}?${params.toString()}${location.hash}`, {
+      replace: true,
+    });
+  }, [embedded, fractalMode, location.hash, location.pathname, location.search, navigate]);
+
+  return (
+    <DocumentTitle>
+      <DesktopWidgetProvider>
+        <Outlet />
+      </DesktopWidgetProvider>
+    </DocumentTitle>
+  );
+}
+
 const router = createBrowserRouter([
   {
-    element: <DocumentTitle />,
+    element: <ApplicationShell />,
     children: [
   {
     path: "/",
@@ -136,7 +221,7 @@ const router = createBrowserRouter([
   },
   {
     path: "/create-local-problem/:projectId?",
-    element: protectedPage(<CreateLocalProblem />),
+    element: protectedPage(<LegacyLocalProblemEditorRedirect />),
   },
   {
     path: "/create-problem",
@@ -156,10 +241,10 @@ const router = createBrowserRouter([
     element: protectedPage(<MyPreprintsPage />),
   },
   { path: "/papers", element: protectedPage(<Papers />) },
-  { path: "/challenges", element: protectedPage(<Challenges />) },
+  { path: "/challenges", element: protectedPage(<Navigate replace to="/playground" />) },
   {
     path: "/challenge/:challengeId",
-    element: protectedPage(<Challenge />),
+    element: protectedPage(<LegacyChallengeRedirect />),
   },
     ],
   },
@@ -168,9 +253,16 @@ const router = createBrowserRouter([
 const GlobalStyles = createGlobalStyle`
   ${reset};
   :root {
+    --gadtac-reading-font: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, 'Open Sans', 'Helvetica Neue', sans-serif;
     --site-background:
       radial-gradient(circle at top center, rgba(26, 115, 232, 0.08), transparent 28%),
       linear-gradient(180deg, #060b17 0%, #09121f 100%);
+  }
+  :root[data-reading-font="academic"] {
+    --gadtac-reading-font: Cambria, Georgia, 'Times New Roman', Batang, 'Songti SC', 'Yu Mincho', serif;
+  }
+  :root[data-reading-font="classic"] {
+    --gadtac-reading-font: 'Palatino Linotype', 'Book Antiqua', Palatino, Cambria, Batang, 'Songti SC', 'Yu Mincho', serif;
   }
   * {
     box-sizing: border-box;
@@ -184,8 +276,19 @@ const GlobalStyles = createGlobalStyle`
     background: var(--site-background);
     background-attachment: fixed;
     color:white;
-     font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, 'Open Sans', 'Helvetica Neue', sans-serif;
+     font-family: var(--gadtac-reading-font);
+     line-height: 1.2;
      padding-top: 60px;
+  }
+  :root[data-widget-view="true"] body {
+    padding-top: 0;
+    overscroll-behavior: contain;
+  }
+  :root[data-widget-view="true"] {
+    overscroll-behavior: contain;
+  }
+  :root[data-fractal-view="true"] body {
+    padding-top: 60px;
   }
   a[href="/privacy-policy"],
   a[href$="/privacy-policy"] {
@@ -265,7 +368,9 @@ function App() {
         <LoadingScreen />
       ) : (
         <LanguageProvider>
-          <RouterProvider router={router} />
+          <ReadingFontProvider>
+            <RouterProvider router={router} />
+          </ReadingFontProvider>
         </LanguageProvider>
       )}
     </Wrapper>

@@ -32,13 +32,9 @@ function titleFromPath(pathname: string, t: (key: TranslationKey) => string) {
   if (path === "/playground") return siteTitle(t("footer.problems"));
   if (path === "/problem-sets") return siteTitle(t("footer.problemSets"));
   if (path === "/courses") return siteTitle(t("footer.courses"));
-  if (path === "/create-local-problem" || /^\/create-local-problem\/[^/]+$/.test(path)) {
-    return siteTitle(t("footer.createLocal"));
-  }
   if (path === "/create-problem") return siteTitle(t("footer.createGadtac"));
   if (path === "/notes") return siteTitle(t("footer.notes"));
   if (path === "/papers") return siteTitle(t("footer.papers"));
-  if (path === "/challenges") return siteTitle(t("footer.challenges"));
   if (path === "/contests") return siteTitle(t("footer.contests"));
   if (path === "/bonfire") return siteTitle(t("footer.bonfire"));
   if (path === "/gadtac-global") return siteTitle(t("footer.gadtacGlobal"));
@@ -54,12 +50,12 @@ function titleFromPath(pathname: string, t: (key: TranslationKey) => string) {
   if (/^\/notes\/[^/]+$/.test(path)) return siteTitle(t("footer.notes"));
   if (/^\/courses\/[^/]+$/.test(path)) return siteTitle(t("footer.courses"));
   if (/^\/profile\/[^/]+$/.test(path)) return siteTitle(t("footer.profile"));
-  if (/^\/problems\/\d+$/.test(path)) return siteTitle(t("title.problem"));
+  if (/^\/problems\/(?:\d+|challenge-(?:\d+|id-[^/]+))$/.test(path)) {
+    return siteTitle(t("title.problem"));
+  }
   if (/^\/problems\/\d+\/edit$/.test(path)) return siteTitle(t("title.editProblem"));
   if (/^\/view-local-problem(?:\/[^/]+)?$/.test(path)) return siteTitle(t("title.localProblem"));
   if (/^\/monoid\/[^/]+$/.test(path)) return siteTitle(t("title.monoid"));
-  if (/^\/challenge\/[^/]+$/.test(path)) return siteTitle(t("footer.challenges"));
-  if (/^\/challenges$/.test(path)) return siteTitle(t("footer.challenges"));
   if (/^\/contest\/[^/]+$/.test(path)) return siteTitle(t("footer.contests"));
   if (/^\/register-contest\/[^/]+$/.test(path)) return siteTitle(t("title.registerContest"));
   if (/^\/mypreprints\/[^/]+$/.test(path)) return siteTitle(t("title.myPreprints"));

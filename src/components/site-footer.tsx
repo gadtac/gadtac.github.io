@@ -152,6 +152,7 @@ const languageOptions: { value: LanguageCode; label: TranslationKey }[] = [
 
 export default function SiteFooter() {
   const { language, setLanguage, t } = useLanguage();
+  if (window.self !== window.top) return null;
 
   return (
     <Footer>
@@ -171,7 +172,6 @@ export default function SiteFooter() {
           <FooterLink to="/playground">{t("footer.problems")}</FooterLink>
           <FooterLink to="/problem-sets">{t("footer.problemSets")}</FooterLink>
           <FooterLink to="/courses">{t("footer.courses")}</FooterLink>
-          <FooterLink to="/challenges">{t("footer.challenges")}</FooterLink>
           <FooterLink to="/contests">{t("footer.contests")}</FooterLink>
         </LinkColumn>
 
@@ -186,7 +186,6 @@ export default function SiteFooter() {
         <LinkColumn aria-label={t("footer.tools")}>
           <ColumnTitle>{t("footer.tools")}</ColumnTitle>
           <FooterLink to="/notes">{t("footer.notes")}</FooterLink>
-          <FooterLink to="/create-local-problem">{t("footer.createLocal")}</FooterLink>
           <FooterLink to="/create-problem">{t("footer.createGadtac")}</FooterLink>
           <FooterLink to="/profile">{t("footer.profile")}</FooterLink>
           <FooterLink to="/privacy-policy" style={{ fontWeight: 700, textDecoration: "underline" }}>

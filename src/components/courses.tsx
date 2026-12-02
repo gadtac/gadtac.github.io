@@ -438,6 +438,7 @@ export default function Courses() {
   const [publishingId, setPublishingId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [courses, setCourses] = useState<Course[]>([]);
+  const [courseSearch, setCourseSearch] = useState("");
   const [notes, setNotes] = useState<NoteOption[]>([]);
   const [localProblems, setLocalProblems] = useState<LocalOption[]>([]);
   const [myOpen, setMyOpen] = useState(false);
@@ -639,12 +640,21 @@ export default function Courses() {
   }, [authReady, t]);
 
   const myCourses = courses.filter((course) => course.ownerUID === user?.uid);
-  const publicCourses = courses.filter((course) => course.isPublic);
+  const courseSearchText = courseSearch.trim().toLocaleLowerCase();
+  const matchesCourseSearch = (course: Course) =>
+    !courseSearchText ||
+    `${course.name} ${course.description} ${course.ownerName}`
+      .toLocaleLowerCase()
+      .includes(courseSearchText);
+  const publicCourses = courses.filter(
+    (course) => course.isPublic && matchesCourseSearch(course)
+  );
   const sharedCourses = courses.filter(
     (course) =>
       !course.isPublic &&
       course.ownerUID !== user?.uid &&
-      course.sharedWith?.includes(user?.uid ?? "")
+      course.sharedWith?.includes(user?.uid ?? "") &&
+      matchesCourseSearch(course)
   );
   const selectedKeys = useMemo(() => new Set(items.map(courseItemKey)), [items]);
   const matchingNotes = notes.filter((note) => matchesQuery(note.title, noteQuery));
@@ -834,10 +844,20 @@ export default function Courses() {
           <>
             <FeedHeader>
               <FeedTitle>{t("courses.community")}</FeedTitle>
+              <TextInput
+                type="search"
+                aria-label={t("courses.search")}
+                placeholder={t("courses.search")}
+                value={courseSearch}
+                onChange={(event) => setCourseSearch(event.target.value)}
+                style={{ width: "min(100%, 360px)" }}
+              />
             </FeedHeader>
             {publicCourses.length === 0 ? (
               <TableWrap>
-                <EmptyState>{t("courses.nonePublic")}</EmptyState>
+                <EmptyState>
+                  {courseSearchText ? t("search.noResults") : t("courses.nonePublic")}
+                </EmptyState>
               </TableWrap>
             ) : (
               <PublicList>

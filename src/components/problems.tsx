@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { collection, query, where, getDocs, getDoc, doc, updateDoc, arrayUnion, increment, Timestamp, runTransaction, addDoc, onSnapshot, setDoc, deleteDoc } from 'firebase/firestore';
+import { collection, query, where, getDocs, getDoc, doc, updateDoc, arrayUnion, increment, Timestamp, runTransaction, addDoc, onSnapshot, setDoc, deleteDoc, limit } from 'firebase/firestore';
 import { buildSolveReward } from '../game/economy';
 import { db } from '../firebase';
 import ReactMarkdown from './gadtac-markdown';
@@ -34,6 +34,7 @@ import { RatedNickname } from './rated-nickname';
 import { isNamelessScholarName } from '../game/nameless-scholar';
 import { useLanguage } from "../language";
 import { usePageTitle } from "../page-title";
+import Challenge from "./challenge";
 
 const MAX_VOTE_COMMENT = 2000;
 
@@ -66,6 +67,8 @@ type ProblemData = {
   attachments?: Attachment[];
   communityDifficulty?: string;
   difficultyVoteCount?: number;
+  isChallenge?: boolean;
+  exampleAnswer?: string;
 };
 type UserData = {
   id: string;
@@ -93,6 +96,11 @@ const CenteredWrapper = styled.div`
   margin-right: auto;
   position: relative;
   min-height: 100vh;
+
+  html[data-widget-view="true"] & {
+    min-height: 100%;
+    padding: 8px;
+  }
 `;
 
 const ProblemHeader = styled.h1`
@@ -101,10 +109,16 @@ const ProblemHeader = styled.h1`
   font-weight: bold;
   margin-top: 100px;
   margin-bottom: 20px;
+
+  html[data-widget-view="true"] & {
+    margin-top: 12px;
+    font-size: 1.7rem;
+  }
 `;
 const ProblemContent = styled.div`
   text-align: center;
   font-size: 1.25rem;
+  font-family: var(--gadtac-reading-font, inherit);
   width: 100%;
   margin-bottom: 30px;
 `;
@@ -567,6 +581,7 @@ const Problems: React.FC = () => {
   const [reportMessage, setReportMessage] = useState("");
   const [reportBusy, setReportBusy] = useState(false);
   const [problemId, setProblemId] = useState<string | null>(null);
+  const [legacyChallengeId, setLegacyChallengeId] = useState<string | null>(null);
   const [contributions, setContributions] = useState<DifficultyContribution[]>([]);
   const [myDifficultyVote, setMyDifficultyVote] = useState<DifficultyVote | null>(null);
   const [pendingVote, setPendingVote] = useState<DifficultyVote | null>(null);
@@ -625,8 +640,42 @@ const Problems: React.FC = () => {
       try {
         setLoading(true);
         setError(null);
+        setLegacyChallengeId(null);
+        setProblem(null);
+        setProblemId(null);
 
         rewardedThisVisit.current = false;
+        if (number.startsWith("challenge-id-")) {
+          const legacyId = number.slice("challenge-id-".length);
+          const legacyChallenge = await getDoc(doc(db, "challenges", legacyId));
+          if (!legacyChallenge.exists()) {
+            throw new Error("Challenge not found");
+          }
+          setLegacyChallengeId(legacyId);
+          setProblem(null);
+          return;
+        }
+
+        if (number.startsWith("challenge-")) {
+          const legacyNumber = Number(number.slice("challenge-".length));
+          if (!Number.isInteger(legacyNumber)) {
+            throw new Error("Invalid legacy Challenge number.");
+          }
+          const legacyChallenges = await getDocs(
+            query(
+              collection(db, "challenges"),
+              where("number", "==", legacyNumber),
+              limit(1)
+            )
+          );
+          if (legacyChallenges.empty) {
+            throw new Error(`Challenge ${legacyNumber} not found`);
+          }
+          setLegacyChallengeId(legacyChallenges.docs[0].id);
+          setProblem(null);
+          return;
+        }
+
         const problemsRef = collection(db, "problems");
         const q = query(problemsRef, where("number", "==", parseInt(number)));
         const querySnapshot = await getDocs(q);
@@ -1218,6 +1267,16 @@ const Problems: React.FC = () => {
   };
 
   if (loading) return <CenteredWrapper>{t("common.loading")}</CenteredWrapper>;
+
+  if (legacyChallengeId) {
+    return (
+      <Challenge
+        resourceCollection="challenges"
+        resourceId={legacyChallengeId}
+      />
+    );
+  }
+
   if (error) return <CenteredWrapper>Error: {error}</CenteredWrapper>;
   if (!problem) return <CenteredWrapper>{t("problems.notFound")}</CenteredWrapper>;
 
@@ -1288,6 +1347,14 @@ const Problems: React.FC = () => {
 
       {renderAnswerInput()}
 
+      {problem.isChallenge && problemId && (
+        <Challenge
+          resourceCollection="problems"
+          resourceId={problemId}
+          embedded
+          canViewExampleAnswer={alreadySolved}
+        />
+      )}
 
 {alreadySolved && (
   <ShowAnswerButton onClick={() => alert(`Answer: ${problem.answer}`)}>

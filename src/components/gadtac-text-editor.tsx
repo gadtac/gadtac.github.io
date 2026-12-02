@@ -72,11 +72,28 @@ export const EditorPage = styled.div`
   gap: 10px;
   overflow: hidden;
 
+  html[data-widget-view="true"] & {
+    width: 100%;
+    max-width: none;
+    height: 100dvh;
+    min-height: 0;
+    margin: 0;
+    padding: 8px;
+    border-radius: 0;
+  }
+
   @media (max-width: 700px) {
     width: calc(100% - 20px);
     height: calc(100dvh - 84px);
     min-height: 0;
     margin: 72px 10px 12px;
+
+    html[data-widget-view="true"] & {
+      width: 100%;
+      height: 100dvh;
+      margin: 0;
+      padding: 8px;
+    }
   }
 `;
 
@@ -128,7 +145,7 @@ export const TitleInput = styled.input`
   border-radius: 8px;
   background-color: #1e1e1e;
   color: white;
-  font-family: "Courier New", Courier, monospace;
+  font-family: var(--gadtac-reading-font, "Courier New", Courier, monospace);
   outline: none;
   box-sizing: border-box;
 `;
@@ -242,6 +259,7 @@ const ContentWrapper = styled.div`
   flex: 1 1 auto;
   min-height: 420px;
   gap: 20px;
+  font-family: var(--gadtac-reading-font, "Courier New", Courier, monospace);
 
   @media (max-width: 700px) {
     flex-direction: column;
@@ -255,7 +273,7 @@ const HighlightOverlay = styled.div<{ $compact?: boolean }>`
   inset: 0;
   padding: ${(props) => (props.$compact ? "12px 16px" : "20px")};
   font-size: ${(props) => (props.$compact ? "18px" : "16px")};
-  font-family: "Courier New", Courier, monospace;
+  font-family: var(--gadtac-reading-font, "Courier New", Courier, monospace);
   line-height: ${EDITOR_LINE_HEIGHT};
   letter-spacing: 0;
   white-space: pre-wrap;
@@ -339,7 +357,7 @@ const FieldBox = styled.textarea<{ $compact?: boolean }>`
   overflow: auto;
   background-color: transparent;
   color: #ffffff;
-  font-family: "Courier New", Courier, monospace;
+  font-family: var(--gadtac-reading-font, "Courier New", Courier, monospace);
   line-height: ${EDITOR_LINE_HEIGHT};
   letter-spacing: 0;
   border-radius: ${(props) => (props.$compact ? "8px" : "10px")};
@@ -889,9 +907,7 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
         } else if (boundAction === "exit") {
           await onExitRef.current?.();
         } else if (boundAction === "new") {
-          if (window.confirm("Start a new document? Unsaved changes will be lost.")) {
-            onNewRef.current?.();
-          }
+          onNewRef.current?.();
         } else if (boundAction === "delete") {
           onDeleteRef.current?.();
         } else if (boundAction === "find" || boundAction === "replace") {
@@ -1360,13 +1376,13 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
           </>
         )}
 
+        {children}
         <ButtonRow>
           {toolbar}
           <Button type="button" onClick={() => setShowEditorSettingsModal(true)}>
             Editor Settings
           </Button>
         </ButtonRow>
-        {children}
         </EditorBody>
 
         {overlay ? <EditorOverlay>{overlay}</EditorOverlay> : null}

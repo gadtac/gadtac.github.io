@@ -111,6 +111,18 @@ const TextArea = styled.textarea`
   font-family: "Courier New", Courier, monospace;
 `;
 
+const ExampleAnswerArea = styled.textarea`
+  width: 100%;
+  min-height: 100px;
+  padding: 10px;
+  border: 1px solid #45515e;
+  border-radius: 8px;
+  background: #0b0f14;
+  color: white;
+  font: inherit;
+  resize: vertical;
+`;
+
 const Select = styled.select`
   width: 100%;
   padding: 10px;
@@ -191,6 +203,8 @@ export default function CreateProblem() {
   const [name, setName] = useState("");
   const [statement, setStatement] = useState("");
   const [answer, setAnswer] = useState("");
+  const [problemType, setProblemType] = useState<"problem" | "challenge">("problem");
+  const [exampleAnswer, setExampleAnswer] = useState("");
   const [answerType, setAnswerType] = useState<AnswerType>("str");
   const [latexVariables, setLatexVariables] = useState("x, y");
   const [latexConstants, setLatexConstants] = useState(formatConstantMap(DEFAULT_LATEX_CONSTANTS));
@@ -310,6 +324,8 @@ export default function CreateProblem() {
         statement: statement.trim(),
         answer: answer.trim(),
         answerType,
+        isChallenge: problemType === "challenge",
+        exampleAnswer: problemType === "challenge" ? exampleAnswer.trim() : "",
         ...(answerType === "latex"
           ? {
               latexVariables: latexVariablesList,
@@ -374,6 +390,23 @@ export default function CreateProblem() {
           <PanelTitle>Create problem</PanelTitle>
           <Field>Problem name<Input value={name} onChange={(e) => setName(e.target.value)} required /></Field>
           <Field>Answer<Input value={answer} onChange={(e) => setAnswer(e.target.value)} required /></Field>
+          <Field>
+            Problem type
+            <Select value={problemType} onChange={(e) => setProblemType(e.target.value as "problem" | "challenge")}>
+              <option value="problem">Problem</option>
+              <option value="challenge">Challenge</option>
+            </Select>
+          </Field>
+          {problemType === "challenge" && (
+            <Field>
+              Example answer
+              <ExampleAnswerArea
+                value={exampleAnswer}
+                onChange={(e) => setExampleAnswer(e.target.value)}
+                placeholder="Shown to Challenge submitters..."
+              />
+            </Field>
+          )}
           <Field>Answer type<Select value={answerType} onChange={(e) => setAnswerType(e.target.value as AnswerType)}>{answerTypes.map((type) => <option key={type} value={type}>{type}</option>)}</Select></Field>
           {answerType === "latex" && (
             <>

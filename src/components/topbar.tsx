@@ -11,6 +11,7 @@ import { syncStreak } from "../game/inventory";
 import { syncUserProgress } from "../game/user-progress";
 import { DROPDOWN_CLOSE_DELAY_MS } from "../game/dropdown";
 import GlobalSearch from "./global-search";
+import { useDesktopWidgets } from "./desktop-widgets";
 
 const TopBarContainer = styled.div`
   position: fixed;
@@ -18,7 +19,7 @@ const TopBarContainer = styled.div`
   left: 0;
   right: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(180px, min(28vw, 440px)) minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   column-gap: 8px;
   padding: 0 16px;
@@ -30,18 +31,6 @@ const TopBarContainer = styled.div`
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
   height: 60px;
   isolation: isolate;
-
-  @media (max-width: 700px) {
-    grid-template-columns: minmax(0, 1fr) minmax(130px, min(30vw, 200px)) minmax(0, 1fr);
-  }
-
-  @media (max-width: 560px) {
-    grid-template-columns: minmax(0, 1fr) max-content minmax(0, 1fr);
-  }
-
-  @media (min-width: 1201px) and (max-width: 1450px) {
-    grid-template-columns: minmax(0, 1fr) minmax(220px, 25vw) minmax(0, 1fr);
-  }
 `;
 
 const LeftCluster = styled.div`
@@ -75,6 +64,10 @@ const Menu = styled.div`
   flex-direction: column;
   gap: 20px;
   z-index: 10002;
+
+  @media (max-width: 1200px) {
+    display: none;
+  }
 `;
 
 const Logo = styled.img`
@@ -118,6 +111,8 @@ const BurgerWrap = styled.div`
 
 const BurgerMenu = styled(DropdownMenu)`
   min-width: 220px;
+  max-height: calc(100dvh - 72px);
+  overflow-y: auto;
 `;
 
 const TopBarButton = styled.button`
@@ -425,6 +420,7 @@ export default function TopBar({
 }: TopBarProps) {
   const navigate = useNavigate();
   const { language, t } = useLanguage();
+  const { toggleLauncher } = useDesktopWidgets();
   const [openDropdownId, setOpenDropdownId] = useState<string | null>(null);
   const [hearts, setHearts] = useState<number | null>(null);
   const [liveCoins, setLiveCoins] = useState<number | null>(null);
@@ -540,7 +536,6 @@ export default function TopBar({
       dropdownItems: [
         { label: t("nav.notes"), path: "/notes" },
         { label: t("nav.preprints"), path: "/papers" },
-        { label: t("nav.createLocal"), path: "/create-local-problem" },
         { label: t("nav.createGadtac"), path: "/create-problem" },
       ],
     },
@@ -552,7 +547,6 @@ export default function TopBar({
         { label: t("nav.problemSets"), path: "/problem-sets" },
         { label: t("nav.courses"), path: "/courses" },
         { label: t("nav.localProblemCommunity"), path: "/local-problem-community" },
-        { label: t("nav.challenges"), path: "/challenges" },
       ],
     },
     {
@@ -613,6 +607,21 @@ export default function TopBar({
             clipRule="evenodd"
             d="M7.84 1.804A1 1 0 018.82 1h2.36a1 1 0 01.98.804l.331 1.652a6.993 6.993 0 011.929.87l1.548-.75a1 1 0 011.212.308l1.18 2.044a1 1 0 01-.217 1.332l-1.247.996a7.05 7.05 0 010 1.746l1.247.996a1 1 0 01.217 1.332l-1.18 2.044a1 1 0 01-1.212.308l-1.548-.75a6.993 6.993 0 01-1.929.87l-.331 1.652a1 1 0 01-.98.804H8.82a1 1 0 01-.98-.804l-.331-1.652a6.993 6.993 0 01-1.929-.87l-1.548.75a1 1 0 01-1.212-.308l-1.18-2.044a1 1 0 01.217-1.332l1.247-.996a7.05 7.05 0 010-1.746L2.197 7.26a1 1 0 01-.217-1.332l1.18-2.044a1 1 0 011.212-.308l1.548.75a6.993 6.993 0 011.929-.87l.331-1.652zM10 13a3 3 0 100-6 3 3 0 000 6z"
           />
+        </svg>
+      ),
+    },
+    {
+      key: "widgets",
+      onClick: toggleLauncher,
+      title: t("widgets.launcherTitle"),
+      icon: (
+        <svg
+          fill="currentColor"
+          viewBox="0 0 24 24"
+          xmlns="http://www.w3.org/2000/svg"
+          aria-hidden="true"
+        >
+          <path d="M3 3h7v7H3V3zm11 0h7v7h-7V3zM3 14h7v7H3v-7zm11 0h7v7h-7v-7z" />
         </svg>
       ),
     },
@@ -975,10 +984,26 @@ export default function TopBar({
                     </DropdownItem>,
                   ]
             )}
+            {menuItemList.map((menuItem) => (
+              <DropdownItem
+                key={`utility-${menuItem.key}`}
+                onClick={() => {
+                  setOpenDropdownId(null);
+                  if (menuItem.onClick) {
+                    menuItem.onClick();
+                  } else if (menuItem.to) {
+                    navigate(menuItem.to);
+                  }
+                }}
+              >
+                {menuItem.title ?? menuItem.key}
+              </DropdownItem>
+            ))}
           </BurgerMenu>
         </BurgerWrap>
         <NavButtons>{navItems.map(renderNavItem)}</NavButtons>
       </LeftCluster>
+
       <GlobalSearch clockText={clockText} compact={compactSearch} />
 
       <StatsContainer ref={statsRef}>

@@ -8,6 +8,7 @@ import styled from "styled-components";
 import "katex/dist/katex.min.css";
 
 export type PortfolioKind = "notebook" | "list" | "spreadsheet";
+export type PortfolioItemKind = PortfolioKind | "localProblem";
 
 export type ListItem = {
   id: string;
@@ -15,16 +16,18 @@ export type ListItem = {
   checked: boolean;
 };
 
-export const PORTFOLIO_COLORS: Record<PortfolioKind, string> = {
+export const PORTFOLIO_COLORS: Record<PortfolioItemKind, string> = {
   notebook: "#1d9bf0",
   spreadsheet: "#2ecc71",
   list: "#e67e22",
+  localProblem: "#a855f7",
 };
 
-export const PORTFOLIO_LABELS: Record<PortfolioKind, string> = {
+export const PORTFOLIO_LABELS: Record<PortfolioItemKind, string> = {
   notebook: "Notebook",
   spreadsheet: "Spreadsheet",
   list: "List",
+  localProblem: "Local problem",
 };
 
 export function asPortfolioKind(value: unknown): PortfolioKind {

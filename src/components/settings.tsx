@@ -15,6 +15,7 @@ import {
 } from "../game/profile-info";
 import { useLanguage } from "../language";
 import { usePageTitle } from "../page-title";
+import { useReadingFont } from "../reading-font";
 
 const Wrapper = styled.div`
   min-height: 100vh;
@@ -58,6 +59,17 @@ const Field = styled.input`
   font-size: 15px;
   color: #f7f9fc;
   background: rgba(255, 255, 255, 0.05);
+`;
+
+const FontSelect = styled.select`
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid #2f4361;
+  font-size: 15px;
+  color: #f7f9fc;
+  background: #121b2b;
+  font-family: var(--gadtac-reading-font);
 `;
 
 const Help = styled.p`
@@ -115,6 +127,7 @@ const NICKNAME_PATTERN = /^[a-zA-Z_]{4,15}$/;
 
 export default function Settings() {
   const { t } = useLanguage();
+  const { font, setFont, storageError: fontStorageError } = useReadingFont();
   usePageTitle(t("title.settings"));
   const user = auth.currentUser;
   const [nickname, setNickname] = useState("");
@@ -218,6 +231,26 @@ export default function Settings() {
       <Wrapper>
         <Page>
           <Title>{t("settings.title")}</Title>
+
+          <Card>
+            <Heading>{t("settings.typography")}</Heading>
+            <FontSelect
+              value={font}
+              aria-label={t("settings.readingFont")}
+              onChange={(event) => {
+                const next = event.target.value;
+                if (next === "system" || next === "academic" || next === "classic") {
+                  setFont(next);
+                }
+              }}
+            >
+              <option value="system">{t("settings.fontSystem")}</option>
+              <option value="academic">{t("settings.fontAcademic")}</option>
+              <option value="classic">{t("settings.fontClassic")}</option>
+            </FontSelect>
+            <Help>{t("settings.fontHelp")}</Help>
+            {fontStorageError && <ErrorText>{t("settings.fontStorageError")}</ErrorText>}
+          </Card>
 
           <Card>
             <Heading>{t("settings.nickname")}</Heading>

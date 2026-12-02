@@ -10,7 +10,11 @@ export type NotesDraft = {
   grid: string[][];
   input: string;
   savedAt: number;
+  editStartedAt: number;
 };
+
+export const NOTES_DRAFT_MIN_CONTENT_BYTES = 25;
+export const NOTES_DRAFT_MIN_EDIT_DURATION_MS = 60_000;
 
 const keyFor = (uid: string) => `gadtac-editor-draft:${uid}:notes`;
 
@@ -21,6 +25,7 @@ export function readNotesDraft(uid: string): NotesDraft | null {
     const parsed = JSON.parse(raw) as NotesDraft;
     if (!parsed || typeof parsed !== "object") return null;
     if (typeof parsed.savedAt !== "number") return null;
+    if (typeof parsed.editStartedAt !== "number") return null;
     return parsed;
   } catch {
     return null;
@@ -52,5 +57,33 @@ export function notesDraftHasContent(draft: NotesDraft) {
   return false;
 }
 
+export function notesDraftSignature(draft: NotesDraft) {
+  return JSON.stringify([draft.kind, draft.title, draft.pages, draft.items, draft.grid]);
+}
+
+export function notesDraftContentBytes(draft: NotesDraft) {
+  const content =
+    draft.kind === "notebook"
+      ? draft.pages.filter((page) => page.trim()).join("\n")
+      : draft.kind === "list"
+        ? draft.items
+            .filter((item) => item.text.trim())
+            .map((item) => `${item.checked ? "[x] " : ""}${item.text}`)
+            .join("\n")
+        : draft.grid
+            .flat()
+            .filter((cell) => cell.trim())
+            .join("\n");
+  return new TextEncoder().encode(content).length;
+}
+
+export function isRestorableNotesDraft(draft: NotesDraft) {
+  return (
+    notesDraftHasContent(draft) &&
+    notesDraftContentBytes(draft) > NOTES_DRAFT_MIN_CONTENT_BYTES &&
+    draft.savedAt - draft.editStartedAt > NOTES_DRAFT_MIN_EDIT_DURATION_MS
+  );
+}
+
 export const EDITOR_RESTORE_PROMPT =
-  "You have been unfucked! GADTAC Editor saved your work! Restore?";
+  "GADTAC Editor saved a draft of your work. Would you like to restore it?";

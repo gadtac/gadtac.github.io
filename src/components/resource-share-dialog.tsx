@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
   arrayRemove,
   arrayUnion,
@@ -204,6 +204,7 @@ export default function ResourceShareDialog({
   resourcePath,
   sharedWith,
   linkAccess,
+  editorManagement,
   onSharedWithChange,
   onLinkAccessChange,
   onClose,
@@ -214,6 +215,7 @@ export default function ResourceShareDialog({
   resourcePath: string;
   sharedWith: string[];
   linkAccess: boolean;
+  editorManagement?: ReactNode;
   onSharedWithChange: (uids: string[]) => void;
   onLinkAccessChange: (enabled: boolean) => void;
   onClose: () => void;
@@ -549,6 +551,7 @@ export default function ResourceShareDialog({
           </CloseButton>
         </Header>
         <Instruction>{t("resourceShare.instruction")}</Instruction>
+        {editorManagement}
         <ShareForm onSubmit={(event) => void grantAccess(event)}>
           <NicknameInput
             aria-label={t("resourceShare.nickname")}

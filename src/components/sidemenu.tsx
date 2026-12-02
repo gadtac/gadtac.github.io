@@ -13,11 +13,16 @@ const Container = styled.div`
 `;
 
 export default function SideMenu({ coinCount }: { coinCount?: number | null }) {
+  const embedded = window.self !== window.top;
+  const fractalView =
+    new URLSearchParams(window.location.search).get("fractal") === "1" ||
+    document.documentElement.dataset.fractalView === "true";
   const [resolvedCoinCount, setResolvedCoinCount] = useState<number | null>(
     typeof coinCount === "number" ? coinCount : null
   );
 
   useEffect(() => {
+    if (embedded) return;
     if (typeof coinCount === "number") {
       setResolvedCoinCount(coinCount);
       return;
@@ -39,8 +44,9 @@ export default function SideMenu({ coinCount }: { coinCount?: number | null }) {
     };
 
     loadCoinCount();
-  }, [coinCount]);
+  }, [coinCount, embedded]);
 
+  if (embedded && !fractalView) return null;
   return (
     <Container>
       <TopBar coinCount={resolvedCoinCount} />

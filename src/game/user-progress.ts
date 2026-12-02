@@ -31,15 +31,22 @@ export type UserProgress = {
 
 function asNumberArray(value: unknown) {
   if (!Array.isArray(value)) return [];
-  return value.filter(
-    (item): item is number => typeof item === "number" && Number.isFinite(item)
+  return Array.from(
+    new Set(
+      value.filter(
+        (item): item is number => typeof item === "number" && Number.isFinite(item)
+      )
+    )
   );
 }
 
-export async function loadProblemDifficulties(numbers: number[]) {
+export async function loadProblemDifficulties(
+  numbers: number[],
+  options: { strict?: boolean } = {}
+) {
   const valid = asNumberArray(numbers);
   if (valid.length === 0) return [] as string[];
-  const difficulties: string[] = [];
+  const difficultyByNumber = new Map<number, string>();
   try {
     for (let i = 0; i < valid.length; i += PROBLEM_IN_LIMIT) {
       const batch = valid.slice(i, i + PROBLEM_IN_LIMIT);
@@ -48,17 +55,21 @@ export async function loadProblemDifficulties(numbers: number[]) {
         query(collection(db, "problems"), where("number", "in", batch))
       );
       snapshot.docs.forEach((entry) => {
-        difficulties.push(displayDifficulty(entry.data()));
+        const number = entry.data().number;
+        if (typeof number === "number") {
+          difficultyByNumber.set(number, displayDifficulty(entry.data()));
+        }
       });
     }
   } catch (error) {
     console.error("Error loading problem difficulties:", error);
+    if (options.strict) throw error;
   }
-  return difficulties;
+  return valid.map((number) => difficultyByNumber.get(number) || "0");
 }
 
-async function countCreatedProblems(nickname: string, stored = 0) {
-  if (!nickname) return stored;
+async function countCreatedProblems(nickname: string, stored = 0, strict = false) {
+  if (!nickname) return strict ? 0 : stored;
   try {
     const snapshot = await getDocs(
       query(collection(db, "problems"), where("creator", "==", nickname))
@@ -66,28 +77,52 @@ async function countCreatedProblems(nickname: string, stored = 0) {
     return snapshot.size;
   } catch (error) {
     console.error("Error counting created problems:", error);
+    if (strict) throw error;
     return stored;
   }
 }
 
-async function countContributions(uid: string, stored: number) {
+async function countContributions(uid: string, stored: number, strict = false) {
   try {
     const snapshot = await getDocs(
       query(collectionGroup(db, "difficultyVotes"), where("uid", "==", uid))
     );
     return snapshot.size;
-  } catch {
+  } catch (error) {
+    console.error("Error counting contributions:", error);
+    if (strict) throw error;
     return stored;
   }
 }
 
 const syncedThisSession = new Set<string>();
+const inFlightSyncs = new Map<string, Promise<UserProgress | null>>();
 
-export async function syncUserProgress(
+type SyncUserProgressOptions = { force?: boolean };
+
+export function syncUserProgress(
   uid: string,
-  options: { force?: boolean } = {}
+  options: SyncUserProgressOptions = {}
 ): Promise<UserProgress | null> {
-  if (!options.force && syncedThisSession.has(uid)) return null;
+  if (!options.force) {
+    const inFlight = inFlightSyncs.get(uid);
+    if (inFlight) return inFlight;
+    if (syncedThisSession.has(uid)) return Promise.resolve(null);
+  }
+
+  const sync = performUserProgressSync(uid, options);
+  if (options.force) return sync;
+
+  inFlightSyncs.set(uid, sync);
+  return sync.finally(() => {
+    if (inFlightSyncs.get(uid) === sync) inFlightSyncs.delete(uid);
+  });
+}
+
+async function performUserProgressSync(
+  uid: string,
+  options: SyncUserProgressOptions
+): Promise<UserProgress | null> {
   try {
   const userDoc = await getUserDocument(uid);
   if (!userDoc?.exists()) return null;
@@ -107,9 +142,9 @@ export async function syncUserProgress(
       : 0;
 
   const [difficulties, createdProblemCount, contributionCount] = await Promise.all([
-    loadProblemDifficulties(solved),
-    countCreatedProblems(nickname, storedCreated),
-    countContributions(uid, storedContributions),
+    loadProblemDifficulties(solved, { strict: true }),
+    countCreatedProblems(nickname, storedCreated, true),
+    countContributions(uid, storedContributions, true),
   ]);
 
   const breakdown = computeRating({
@@ -119,29 +154,27 @@ export async function syncUserProgress(
     contributionCount,
   });
   const badges = earnedBadgeIds(solved.length, streak);
-  const mismatch = inspectRatingIntegrity({
-    storedRating: data.rating,
-    storedStatus: storedRatingStatusField(data as Record<string, unknown>),
-    computedRating: breakdown.rating,
-  });
-  if (mismatch) void reportRatingMismatch(uid, mismatch);
-  const storedRating =
-    typeof data.rating === "number" && Number.isFinite(data.rating)
-      ? Math.floor(data.rating)
-      : breakdown.rating;
-  const ratingToKeep = mismatch?.inflated ? storedRating : breakdown.rating;
+  const ratingToKeep = breakdown.rating;
+  const tierToKeep = ratingStatus(ratingToKeep);
   const patch = {
     rating: ratingToKeep,
+    ratingStatus: tierToKeep,
     createdProblemCount,
     contributionCount,
     badges,
   };
+  let mismatch: ReturnType<typeof inspectRatingIntegrity> = null;
 
   await runTransaction(db, async (transaction) => {
     const latestUserDoc = await transaction.get(userDoc.ref);
     if (!latestUserDoc.exists()) return;
 
     const latestData = latestUserDoc.data();
+    mismatch = inspectRatingIntegrity({
+      storedRating: latestData.rating,
+      storedStatus: storedRatingStatusField(latestData),
+      computedRating: ratingToKeep,
+    });
     const previousBadges = Array.isArray(latestData.badges)
       ? latestData.badges.filter((id): id is string => typeof id === "string")
       : null;
@@ -150,12 +183,12 @@ export async function syncUserProgress(
       : [];
     const previousRating =
       typeof latestData.rating === "number" && Number.isFinite(latestData.rating)
-        ? latestData.rating
+        ? Math.floor(latestData.rating)
         : null;
-    const nextTier = ratingStatus(breakdown.rating);
+    const nextTier = ratingStatus(ratingToKeep);
     const reachedNewTier =
       previousRating !== null &&
-      breakdown.rating > previousRating &&
+      ratingToKeep > previousRating &&
       ratingStatus(previousRating) !== nextTier;
 
     const notificationTimestamp = new Date().toISOString();
@@ -188,6 +221,7 @@ export async function syncUserProgress(
       badges.every((id, index) => previousBadges[index] === id);
     const progressChanged =
       latestData.rating !== patch.rating ||
+      latestData.ratingStatus !== tierToKeep ||
       latestData.createdProblemCount !== createdProblemCount ||
       latestData.contributionCount !== contributionCount ||
       !sameBadges;
@@ -202,6 +236,7 @@ export async function syncUserProgress(
     });
   });
 
+  if (mismatch) await reportRatingMismatch(uid, mismatch);
   invalidateRatingCache(uid);
   syncedThisSession.add(uid);
   return {
@@ -266,12 +301,25 @@ export async function backfillAllUserProgress() {
       contributionCount,
     });
     const badges = earnedBadgeIds(solved.length, streak);
+    const mismatch = inspectRatingIntegrity({
+      storedRating: data.rating,
+      storedStatus: storedRatingStatusField(data),
+      computedRating: breakdown.rating,
+    });
     await updateDoc(userDoc.ref, {
       rating: breakdown.rating,
+      ratingStatus: ratingStatus(breakdown.rating),
+      ...(Object.prototype.hasOwnProperty.call(data, "status")
+        ? { status: ratingStatus(breakdown.rating) }
+        : {}),
+      ...(Object.prototype.hasOwnProperty.call(data, "tier")
+        ? { tier: ratingStatus(breakdown.rating) }
+        : {}),
       createdProblemCount,
       contributionCount,
       badges,
     });
+    if (mismatch) await reportRatingMismatch(uid, mismatch);
     invalidateRatingCache(uid);
     updated += 1;
   }

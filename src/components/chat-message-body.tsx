@@ -33,6 +33,7 @@ type Preview = {
 const Markdown = styled.div`
   color: #fff;
   font-size: 14px;
+  font-family: var(--gadtac-reading-font, inherit);
   overflow-wrap: anywhere;
 
   p {

@@ -11,6 +11,7 @@ import {
   query,
   where,
   getDocs,
+  getDoc,
   doc,
   updateDoc,
   arrayUnion,
@@ -21,6 +22,7 @@ import {
   startAfter,
   DocumentSnapshot,
   DocumentData,
+  FieldPath,
 } from "firebase/firestore";
 import { db, auth } from "../firebase";
 import styled from "styled-components";
@@ -43,7 +45,10 @@ type ChallengeData = {
   name: string;
   context: string;
   participants: string[];
+  exampleAnswer: string;
 };
+
+type ReactionKey = "like" | "love" | "laugh" | "surprised" | "celebrate" | "fire";
 
 type Delta = {
   id: string;
@@ -55,7 +60,26 @@ type Delta = {
   downvoters: string[];
   timestamp: string;
   attachments: Attachment[];
+  reactions: Partial<Record<ReactionKey, string[]>>;
+  reactionNames: Record<string, string>;
+  showReactionAuthors: boolean;
 };
+
+type ChallengeProps = {
+  resourceCollection?: "challenges" | "problems" | "localProblems";
+  resourceId?: string;
+  embedded?: boolean;
+  canViewExampleAnswer?: boolean;
+};
+
+const REACTION_CHOICES: { key: ReactionKey; emoji: string }[] = [
+  { key: "like", emoji: "👍" },
+  { key: "love", emoji: "❤️" },
+  { key: "laugh", emoji: "😂" },
+  { key: "surprised", emoji: "😮" },
+  { key: "celebrate", emoji: "🎉" },
+  { key: "fire", emoji: "🔥" },
+];
 
 type Comment = {
   id: string;
@@ -385,7 +409,12 @@ const DELTAS_PAGE_SIZE = 20;
    Component
 ========================================================= */
 
-const Challenge: React.FC = () => {
+const Challenge: React.FC<ChallengeProps> = ({
+  resourceCollection = "challenges",
+  resourceId: providedResourceId,
+  embedded = false,
+  canViewExampleAnswer = false,
+}) => {
   const params = useParams<{ number?: string }>();
   const location = useLocation();
 
@@ -402,7 +431,7 @@ const Challenge: React.FC = () => {
 
   const [challenge, setChallenge] =
     useState<ChallengeData | null>(null);
-  usePageTitle(challenge?.name);
+  usePageTitle(embedded ? null : challenge?.name);
 
   const [challengeId, setChallengeId] =
     useState<string | null>(null);
@@ -411,6 +440,15 @@ const Challenge: React.FC = () => {
     useState(true);
 
   const [participated, setParticipated] =
+    useState(false);
+
+  const [hasSubmittedDelta, setHasSubmittedDelta] =
+    useState(false);
+
+  const [showReactionAuthors, setShowReactionAuthors] =
+    useState(true);
+
+  const [reactionBusy, setReactionBusy] =
     useState(false);
 
   const [coinCount, setCoinCount] =
@@ -518,7 +556,7 @@ const Challenge: React.FC = () => {
     let cancelled = false;
 
     const loadChallenge = async () => {
-      if (!challengeNumber) {
+      if (!providedResourceId && !challengeNumber) {
         setLoading(false);
         return;
       }
@@ -526,34 +564,38 @@ const Challenge: React.FC = () => {
       setLoading(true);
 
       try {
-        const number =
-          Number(challengeNumber);
-
-        if (!Number.isFinite(number)) {
-          throw new Error(
-            `Invalid challenge number: ${challengeNumber}`
+        let challengeDoc;
+        if (providedResourceId) {
+          const snapshot = await getDoc(
+            doc(db, resourceCollection, providedResourceId)
           );
+          if (cancelled) return;
+          if (!snapshot.exists()) {
+            setChallenge(null);
+            setChallengeId(null);
+            return;
+          }
+          challengeDoc = snapshot;
+        } else {
+          const number = Number(challengeNumber);
+          if (!Number.isFinite(number)) {
+            throw new Error(`Invalid challenge number: ${challengeNumber}`);
+          }
+          const snapshot = await getDocs(
+            query(
+              collection(db, resourceCollection),
+              where("number", "==", number),
+              limit(1)
+            )
+          );
+          if (cancelled) return;
+          if (snapshot.empty) {
+            setChallenge(null);
+            setChallengeId(null);
+            return;
+          }
+          challengeDoc = snapshot.docs[0];
         }
-
-        const challengeQuery = query(
-          collection(db, "challenges"),
-          where("number", "==", number),
-          limit(1)
-        );
-
-        const snapshot =
-          await getDocs(challengeQuery);
-
-        if (cancelled) return;
-
-        if (snapshot.empty) {
-          setChallenge(null);
-          setChallengeId(null);
-          return;
-        }
-
-        const challengeDoc =
-          snapshot.docs[0];
 
         const data =
           challengeDoc.data();
@@ -564,13 +606,17 @@ const Challenge: React.FC = () => {
         setChallengeId(id);
 
         setChallenge({
-          number: data.number,
-          name: data.name || "",
-          context: data.context || "",
+          number: typeof data.number === "number" ? data.number : 0,
+          name: data.name || data.title || "",
+          context: data.context || data.statement || "",
           participants:
             Array.isArray(data.participants)
               ? data.participants
               : [],
+          exampleAnswer:
+            typeof data.exampleAnswer === "string"
+              ? data.exampleAnswer
+              : "",
         });
 
         setParticipated(
@@ -584,6 +630,7 @@ const Challenge: React.FC = () => {
          * Reset Delta pagination.
          */
         setDeltas([]);
+        setHasSubmittedDelta(false);
         setHasMoreDeltas(true);
         hasMoreDeltasRef.current = true;
 
@@ -614,8 +661,36 @@ const Challenge: React.FC = () => {
     };
   }, [
     challengeNumber,
+    providedResourceId,
+    resourceCollection,
     user?.uid,
   ]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const checkOwnSubmission = async () => {
+      if (!challengeId || !user?.uid) {
+        setHasSubmittedDelta(false);
+        return;
+      }
+      try {
+        const snapshot = await getDocs(
+          query(
+            collection(db, resourceCollection, challengeId, "deltas"),
+            where("authorId", "==", user.uid),
+            limit(1)
+          )
+        );
+        if (!cancelled) setHasSubmittedDelta(!snapshot.empty);
+      } catch (error) {
+        console.error("Error checking challenge submission:", error);
+      }
+    };
+    void checkOwnSubmission();
+    return () => {
+      cancelled = true;
+    };
+  }, [challengeId, resourceCollection, user?.uid]);
 
   /* =======================================================
      Load Deltas
@@ -656,7 +731,7 @@ const Challenge: React.FC = () => {
         const deltasCollection =
           collection(
             db,
-            "challenges",
+            resourceCollection,
             challengeId,
             "deltas"
           );
@@ -790,6 +865,19 @@ const Challenge: React.FC = () => {
                     ? data.downvoters
                     : [],
 
+                reactions:
+                  data.reactions && typeof data.reactions === "object"
+                    ? data.reactions
+                    : {},
+
+                reactionNames:
+                  data.reactionNames && typeof data.reactionNames === "object"
+                    ? data.reactionNames
+                    : {},
+
+                showReactionAuthors:
+                  data.showReactionAuthors !== false,
+
                 timestamp:
                   data.timestamp ||
                   new Date(
@@ -860,6 +948,7 @@ const Challenge: React.FC = () => {
     },
     [
       challengeId,
+      resourceCollection,
     ]
   );
 
@@ -964,7 +1053,7 @@ const Challenge: React.FC = () => {
         const challengeRef =
           doc(
             db,
-            "challenges",
+            resourceCollection,
             challengeId
           );
 
@@ -997,6 +1086,125 @@ const Challenge: React.FC = () => {
         );
       }
     };
+
+  const handleReaction = async (
+    delta: Delta,
+    reactionKey: ReactionKey
+  ) => {
+    if (!user?.uid || !challengeId || delta.authorId === user.uid || reactionBusy) {
+      return;
+    }
+
+    const alreadyReacted = (delta.reactions[reactionKey] || []).includes(user.uid);
+    setReactionBusy(true);
+    try {
+      const reactionName = alreadyReacted
+        ? null
+        : (await getUserNickname(user.uid)).slice(0, 40);
+      const deltaRef = doc(db, resourceCollection, challengeId, "deltas", delta.id);
+      if (reactionName) {
+        await updateDoc(
+          deltaRef,
+          new FieldPath("reactions", reactionKey),
+          arrayUnion(user.uid),
+          new FieldPath("reactionNames", user.uid),
+          reactionName
+        );
+      } else {
+        await updateDoc(
+          deltaRef,
+          new FieldPath("reactions", reactionKey),
+          arrayRemove(user.uid)
+        );
+      }
+
+      const nextReactors = alreadyReacted
+        ? (delta.reactions[reactionKey] || []).filter((uid) => uid !== user.uid)
+        : [...(delta.reactions[reactionKey] || []), user.uid];
+      const nextReactions = {
+        ...delta.reactions,
+        [reactionKey]: nextReactors,
+      };
+      const nextReactionNames = reactionName
+        ? { ...delta.reactionNames, [user.uid]: reactionName }
+        : delta.reactionNames;
+      setDeltas((previous) =>
+        previous.map((entry) =>
+          entry.id === delta.id
+            ? {
+                ...entry,
+                reactions: nextReactions,
+                reactionNames: nextReactionNames,
+              }
+            : entry
+        )
+      );
+      setExpandedDelta((previous) =>
+        previous?.id === delta.id
+          ? {
+              ...previous,
+              reactions: nextReactions,
+              reactionNames: nextReactionNames,
+            }
+          : previous
+      );
+    } catch (error) {
+      console.error("Error saving reaction:", error);
+      alert("Could not save your reaction. Please try again.");
+    } finally {
+      setReactionBusy(false);
+    }
+  };
+
+  const renderReactions = (delta: Delta) => (
+    <div
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: "8px",
+        flexWrap: "wrap",
+        marginTop: "10px",
+      }}
+    >
+      {REACTION_CHOICES.map(({ key, emoji }) => {
+        const reactors = delta.reactions[key] || [];
+        return (
+          <span key={key} style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+            <button
+              type="button"
+              onClick={() => void handleReaction(delta, key)}
+              disabled={!user || user.uid === delta.authorId || reactionBusy}
+              aria-label={`${emoji} reaction (${reactors.length})`}
+              style={{
+                color: "white",
+                background: user && reactors.includes(user.uid) ? "#5865f2" : "#333",
+                border: "1px solid #666",
+                borderRadius: 16,
+                padding: "4px 9px",
+                cursor: user && user.uid !== delta.authorId ? "pointer" : "default",
+              }}
+            >
+              {emoji} {reactors.length}
+            </button>
+            {delta.showReactionAuthors && reactors.length > 0 && (
+              <details>
+                <summary style={{ cursor: "pointer", fontSize: 12 }}>Who reacted</summary>
+                <div style={{ display: "grid", gap: 3, marginTop: 4 }}>
+                  {reactors.map((uid) => (
+                    <RatedNickname
+                      key={uid}
+                      uid={uid}
+                      name={delta.reactionNames[uid] || uid.slice(0, 8)}
+                    />
+                  ))}
+                </div>
+              </details>
+            )}
+          </span>
+        );
+      })}
+    </div>
+  );
 
   /* =======================================================
      Vote
@@ -1117,7 +1325,7 @@ const Challenge: React.FC = () => {
       const deltaRef =
         doc(
           db,
-          "challenges",
+          resourceCollection,
           challengeId,
           "deltas",
           deltaId
@@ -1164,7 +1372,7 @@ const Challenge: React.FC = () => {
           const commentsRef =
             collection(
               db,
-              "challenges",
+              resourceCollection,
               challengeId,
               "deltas",
               expandedDelta.id,
@@ -1236,6 +1444,7 @@ const Challenge: React.FC = () => {
   }, [
     expandedDelta?.id,
     challengeId,
+    resourceCollection,
   ]);
 
   /* =======================================================
@@ -1277,7 +1486,7 @@ const Challenge: React.FC = () => {
         const commentsRef =
           collection(
             db,
-            "challenges",
+            resourceCollection,
             challengeId,
             "deltas",
             expandedDelta.id,
@@ -1356,7 +1565,7 @@ const Challenge: React.FC = () => {
         const deltasRef =
           collection(
             db,
-            "challenges",
+            resourceCollection,
             challengeId,
             "deltas"
           );
@@ -1380,6 +1589,9 @@ const Challenge: React.FC = () => {
 
           upvoters: [],
           downvoters: [],
+          reactions: {},
+          reactionNames: {},
+          showReactionAuthors,
           attachments: [],
         };
 
@@ -1407,6 +1619,9 @@ const Challenge: React.FC = () => {
 
           upvoters: [],
           downvoters: [],
+          reactions: {},
+          reactionNames: {},
+          showReactionAuthors,
           attachments: [],
         };
 
@@ -1427,6 +1642,8 @@ const Challenge: React.FC = () => {
         setNewDeltaTitle("");
         setNewDeltaContent("");
         setShowNewDeltaForm(false);
+        setHasSubmittedDelta(true);
+        setShowReactionAuthors(true);
 
       } catch (error) {
         console.error(
@@ -1506,7 +1723,7 @@ const Challenge: React.FC = () => {
 
   if (loading) {
     return (
-      <Container>
+      <Container style={embedded ? { margin: "20px auto 0", padding: 0 } : undefined}>
         Loading challenge...
       </Container>
     );
@@ -1517,28 +1734,49 @@ const Challenge: React.FC = () => {
     !challengeId
   ) {
     return (
-      <Container>
+      <Container style={embedded ? { margin: "20px auto 0", padding: 0 } : undefined}>
         Challenge not found
       </Container>
     );
   }
+
+  const containerStyle = embedded
+    ? { margin: "20px auto 0", padding: 0 }
+    : undefined;
 
   /* =======================================================
      Render
   ======================================================= */
 
   return (
-    <Container>
-      <SideMenu coinCount={coinCount} />
+    <Container style={containerStyle}>
+      {!embedded && <SideMenu coinCount={coinCount} />}
 
       <ChallengeHeader>
-        {challenge.number}:{" "}
+        {challenge.number > 0 ? `${challenge.number}: ` : ""}
         {challenge.name}
       </ChallengeHeader>
 
       <ChallengeContent>
         {challenge.context}
       </ChallengeContent>
+
+      {(canViewExampleAnswer || hasSubmittedDelta) && challenge.exampleAnswer.trim() && (
+        <div
+          style={{
+            margin: "0 auto 24px",
+            padding: "16px",
+            maxWidth: "760px",
+            textAlign: "left",
+            background: "#263340",
+            border: "1px solid #43576b",
+            borderRadius: "8px",
+          }}
+        >
+          <h2 style={{ margin: "0 0 8px" }}>Example answer</h2>
+          <ChatMessageBody content={challenge.exampleAnswer} />
+        </div>
+      )}
 
       {/* =================================================
           Participate
@@ -1576,13 +1814,10 @@ const Challenge: React.FC = () => {
       ================================================= */}
 
       {participated && (
-        <Button
-          onClick={() =>
-            setShowNewDeltaForm(
-              true
-            )
-          }
-        >
+        <Button onClick={() => {
+          setShowReactionAuthors(true);
+          setShowNewDeltaForm(true);
+        }}>
           Write New Delta
         </Button>
       )}
@@ -1618,6 +1853,22 @@ const Challenge: React.FC = () => {
                 )
               }
             />
+            <label
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                textAlign: "left",
+                color: "#ddd",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={showReactionAuthors}
+                onChange={(event) => setShowReactionAuthors(event.target.checked)}
+              />
+              Show who reacted to this post
+            </label>
             <div
               style={{
                 display: "flex",
@@ -1731,6 +1982,7 @@ const Challenge: React.FC = () => {
                   Rating: <SciCount value={rating} />
                 </DeltaRating>
               </div>
+              {renderReactions(delta)}
             </DeltaItem>
           );
         })}
@@ -1888,6 +2140,7 @@ const Challenge: React.FC = () => {
                 }
               />
             </div>
+            {renderReactions(expandedDelta)}
 
             {/* =================================================
                 Voting

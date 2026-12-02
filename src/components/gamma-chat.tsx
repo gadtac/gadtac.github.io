@@ -28,6 +28,7 @@ import AttachProblemWidget from "./attach-problem-widget";
 import { appendProblemLink } from "../game/attachable-problems";
 import { markDocumentsRead, parseReadBy, readerCount } from "../game/read-receipts";
 import { MessageReadCount, ReadReceiptPrompt, useReadReceiptPreference } from "./read-receipt-prompt";
+import { useLanguage } from "../language";
 
 type Post = {
   id: string;
@@ -40,38 +41,57 @@ type Post = {
 };
 
 const Page = styled.main`
-  width: min(720px, calc(100% - 48px));
-  margin: 84px auto 48px;
+  display: flex;
+  width: min(900px, calc(100% - 48px));
+  height: calc(100vh - 100px);
+  min-height: 420px;
+  flex-direction: column;
+  margin: 78px auto 22px;
+  overflow: hidden;
+  border: 1px solid #293b4c;
+  border-radius: 18px;
+  background: #111a23;
   color: white;
+
+  @media (max-width: 700px) {
+    width: calc(100% - 72px);
+    margin-right: 64px;
+  }
 `;
 
 const Back = styled(Link)`
-  color: #1d9bf0;
+  color: #7bc5ff;
   text-decoration: none;
+  font-size: 13px;
+  font-weight: 700;
+`;
+
+const ChatHeader = styled.header`
+  flex: 0 0 auto;
+  padding: 18px 22px 14px;
+  border-bottom: 1px solid #293b4c;
+  background: linear-gradient(135deg, #1d2c3a, #17232f);
 `;
 
 const Title = styled.h1`
-  margin: 12px 0 8px;
+  margin: 8px 0 4px;
+  font-size: 21px;
 `;
 
 const Lead = styled.p`
-  color: #9aa4af;
-  margin: 0 0 16px;
-`;
-
-const Form = styled.form`
-  display: grid;
-  gap: 8px;
-  margin-bottom: 20px;
+  color: #9aaaba;
+  margin: 0;
+  font-size: 12px;
 `;
 
 const TextArea = styled.textarea`
   width: 100%;
-  min-height: 120px;
-  padding: 12px;
-  border: 1px solid #3a3a3a;
-  border-radius: 12px;
-  background: #0c0c0c;
+  min-height: 64px;
+  max-height: 140px;
+  padding: 10px 12px;
+  border: 1px solid #394d60;
+  border-radius: 14px;
+  background: #101923;
   color: white;
   font: inherit;
   resize: vertical;
@@ -81,64 +101,137 @@ const TextArea = styled.textarea`
 const Button = styled.button`
   border: 0;
   border-radius: 999px;
-  padding: 8px 14px;
+  padding: 9px 18px;
   background: #1d9bf0;
   color: white;
   font-weight: 700;
   cursor: pointer;
-  justify-self: start;
+  justify-self: end;
 `;
 
-const Card = styled.article`
-  background: #1a1a1a;
-  border: 1px solid #2e2e2e;
-  border-radius: 16px;
-  padding: 14px 16px;
-  margin-bottom: 12px;
-  position: relative;
+const MessageFeed = styled.div`
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+  padding: 18px 20px;
+  scroll-behavior: smooth;
+`;
+
+const EmptyChat = styled.p`
+  margin: auto;
+  padding: 20px;
+  color: #9aaaba;
+  text-align: center;
+  font-size: 14px;
 `;
 
 const Meta = styled.div`
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
-  color: #8b8b8b;
-  font-size: 13px;
-  line-height: 18px;
-  margin-bottom: 8px;
+  gap: 7px;
+  margin-bottom: 7px;
+  color: #b7c5d2;
+  font-size: 11px;
+  line-height: 16px;
 `;
 
 const Body = styled.div`
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  line-height: 1.5;
+  line-height: 1.55;
+
+  p {
+    margin: 0;
+  }
+`;
+
+const MessageRow = styled.div<{ $own: boolean }>`
+  display: flex;
+  align-items: flex-end;
+  justify-content: ${(props) => (props.$own ? "flex-end" : "flex-start")};
+  gap: 8px;
+`;
+
+const Bubble = styled.article<{ $own: boolean }>`
+  position: relative;
+  width: fit-content;
+  max-width: min(78%, 680px);
+  padding: 10px 13px;
+  border: 1px solid ${(props) => (props.$own ? "#286895" : "#334453")};
+  border-radius: ${(props) => (props.$own ? "18px 18px 5px 18px" : "18px 18px 18px 5px")};
+  background: ${(props) => (props.$own ? "#17486c" : "#202d38")};
+  color: #f5f8fb;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.12);
+
+  @media (max-width: 600px) {
+    max-width: 90%;
+  }
 `;
 
 const Row = styled.div`
   display: flex;
-  gap: 8px;
+  align-items: center;
+  gap: 6px;
   margin-top: 8px;
 `;
 
 const Ghost = styled.button`
-  border: 0;
-  background: #222;
-  color: #ddd;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(0, 0, 0, 0.12);
+  color: #e4edf5;
   border-radius: 999px;
-  padding: 6px 10px;
+  padding: 5px 9px;
   cursor: pointer;
+  font-size: 12px;
+
+  &:hover {
+    background: rgba(255, 255, 255, 0.12);
+  }
 `;
 
 const Comment = styled.div`
   margin-top: 8px;
-  padding: 10px 12px;
-  background: #141414;
-  border: 1px solid #2a2a2a;
+  padding: 9px 10px;
+  background: rgba(9, 15, 21, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 12px;
 `;
 
+const ReplyForm = styled.form`
+  display: grid;
+  gap: 7px;
+  margin-top: 9px;
+`;
+
+const Composer = styled.form`
+  display: grid;
+  flex: 0 0 auto;
+  gap: 9px;
+  padding: 12px 16px 14px;
+  border-top: 1px solid #293b4c;
+  background: #17232f;
+`;
+
+const ComposerRow = styled.div`
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+
+  ${TextArea} {
+    min-width: 0;
+    flex: 1;
+    min-height: 44px;
+    max-height: 120px;
+    resize: none;
+  }
+`;
+
 export default function GammaChat() {
+  const { t } = useLanguage();
   const { gammaId, chatId } = useParams<{ gammaId: string; chatId: string }>();
   const navigate = useNavigate();
   const user = auth.currentUser;
@@ -164,6 +257,7 @@ export default function GammaChat() {
   const [commentText, setCommentText] = useState("");
   const [people, setPeople] = useState<Record<string, GammaPerson>>({});
   const markedRead = useRef(new Set<string>());
+  const feedRef = useRef<HTMLDivElement>(null);
   const { promptOpen, enabled: showReadCounts, choose: chooseReadReceipts } = useReadReceiptPreference();
 
   useEffect(() => {
@@ -180,7 +274,7 @@ export default function GammaChat() {
     const unsubscribe = onSnapshot(
       query(
         collection(db, "gammas", gammaId, "chats", chatId, "posts"),
-        orderBy("timestamp", "desc")
+        orderBy("timestamp", "asc")
       ),
       async (snapshot) => {
         setPosts(
@@ -207,6 +301,11 @@ export default function GammaChat() {
 
     return () => unsubscribe();
   }, [gammaId, chatId]);
+
+  useEffect(() => {
+    const feed = feedRef.current;
+    if (feed) feed.scrollTop = feed.scrollHeight;
+  }, [posts.length]);
 
   useEffect(() => {
     if (!showReadCounts || !user?.uid || !gammaId || !chatId) return;
@@ -317,75 +416,114 @@ export default function GammaChat() {
       <ReadReceiptPrompt open={promptOpen} onChoose={chooseReadReceipts} />
       <SideMenu />
       <Page>
-        <Back to={`/gammas/${gammaId}`}>← {gammaName}</Back>
-        <Title>{chatName}</Title>
+        <ChatHeader>
+          <Back to={`/gammas/${gammaId}`}>← {gammaName}</Back>
+          <Title>{chatName}</Title>
+          <Lead>{gammaName} · {t("gammaChat.messageCount", { count: posts.length })}</Lead>
+        </ChatHeader>
         {isBanned(people, user?.uid) && (
-          <p style={{ color: "#ff8a8a" }}>You are banned from this Gamma.</p>
+          <p style={{ margin: "10px 20px 0", color: "#ff8a8a" }}>
+            You are banned from this Gamma.
+          </p>
         )}
-        <Form onSubmit={publish}>
-          <TextArea
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            placeholder="What is happening?!"
-          />
-          <AttachProblemWidget onAttach={(problem) => setDraft((current) => appendProblemLink(current, problem))} />
-          <Button type="submit">Post</Button>
-        </Form>
-        {posts.map((post) => (
-          <Card key={post.id}>
-            <Meta>
-              <NameWithRole uid={post.authorUID} name={post.authorNickname} people={people} />
-              <span>·</span>
-              {post.timestamp ? new Date(post.timestamp).toLocaleString() : ""}
-              <MessageReadCount
-                show={showReadCounts}
-                count={readerCount(post.readBy, post.authorUID)}
-                isOwn={user?.uid === post.authorUID}
-              />
-            </Meta>
-            <Body>
-              <ChatMessageBody content={post.context} />
-              <AttachmentList attachments={post.attachments} />
-            </Body>
-            <Row>
-              <Ghost type="button" onClick={() => toggleLike(post.id)}>
-                {likes[post.id]?.has(user?.uid ?? "") ? "❤️" : "♡"}{" "}
-                <SciCount value={likes[post.id]?.size || 0} />
-              </Ghost>
-              <Ghost
-                type="button"
-                onClick={() => setOpenId((current) => (current === post.id ? null : post.id))}
-              >
-                💬 <SciCount value={comments[post.id]?.length || 0} />
-              </Ghost>
-            </Row>
-            {openId === post.id && (
-              <>
-                {(comments[post.id] || []).map((comment) => (
-                  <Comment key={comment.id}>
-                    <Meta>
-                      <NameWithRole uid={comment.authorUID} name={comment.authorNickname} people={people} />
-                    </Meta>
-                    <ChatMessageBody content={comment.text} />
-                    <AttachmentList attachments={comment.attachments} />
-                  </Comment>
-                ))}
-                <Form onSubmit={(event) => addComment(event, post.id)}>
-                  <TextArea
-                    value={commentText}
-                    onChange={(event) => setCommentText(event.target.value)}
-                    placeholder="Write a comment"
-                    style={{ minHeight: 76 }}
-                  />
-                  <AttachProblemWidget
-                    onAttach={(problem) => setCommentText((current) => appendProblemLink(current, problem))}
-                  />
-                  <Button type="submit">Reply</Button>
-                </Form>
-              </>
-            )}
-          </Card>
-        ))}
+        <MessageFeed ref={feedRef} aria-label={`${chatName} messages`}>
+          {posts.length === 0 && <EmptyChat>{t("gammaChat.empty")}</EmptyChat>}
+          {posts.map((post) => {
+            const isOwn = user?.uid === post.authorUID;
+            return (
+              <MessageRow key={post.id} $own={isOwn}>
+                <Bubble $own={isOwn}>
+                  <Meta>
+                    <NameWithRole uid={post.authorUID} name={post.authorNickname} people={people} />
+                    <span>·</span>
+                    {post.timestamp ? new Date(post.timestamp).toLocaleString() : ""}
+                    <MessageReadCount
+                      show={showReadCounts}
+                      count={readerCount(post.readBy, post.authorUID)}
+                      isOwn={isOwn}
+                    />
+                  </Meta>
+                  <Body>
+                    <ChatMessageBody content={post.context} />
+                    <AttachmentList attachments={post.attachments} />
+                  </Body>
+                  <Row>
+                    <Ghost type="button" onClick={() => toggleLike(post.id)}>
+                      {likes[post.id]?.has(user?.uid ?? "") ? "❤️" : "♡"}{" "}
+                      <SciCount value={likes[post.id]?.size || 0} />
+                    </Ghost>
+                    <Ghost
+                      type="button"
+                      onClick={() => setOpenId((current) => (current === post.id ? null : post.id))}
+                    >
+                      💬 <SciCount value={comments[post.id]?.length || 0} />
+                    </Ghost>
+                  </Row>
+                  {openId === post.id && (
+                    <>
+                      {(comments[post.id] || []).map((comment) => (
+                        <Comment key={comment.id}>
+                          <Meta>
+                            <NameWithRole
+                              uid={comment.authorUID}
+                              name={comment.authorNickname}
+                              people={people}
+                            />
+                          </Meta>
+                          <ChatMessageBody content={comment.text} />
+                          <AttachmentList attachments={comment.attachments} />
+                        </Comment>
+                      ))}
+                      <ReplyForm onSubmit={(event) => addComment(event, post.id)}>
+                        <TextArea
+                          value={commentText}
+                          onChange={(event) => setCommentText(event.target.value)}
+                          placeholder={t("gammaChat.replyPlaceholder")}
+                          style={{ minHeight: 58 }}
+                        />
+                        <AttachProblemWidget
+                          onAttach={(problem) =>
+                            setCommentText((current) => appendProblemLink(current, problem))
+                          }
+                        />
+                        <Button type="submit">{t("gammaChat.reply")}</Button>
+                      </ReplyForm>
+                    </>
+                  )}
+                </Bubble>
+              </MessageRow>
+            );
+          })}
+        </MessageFeed>
+        <Composer onSubmit={publish}>
+          <ComposerRow>
+            <AttachProblemWidget
+              placement="up"
+              onAttach={(problem) => setDraft((current) => appendProblemLink(current, problem))}
+            />
+            <TextArea
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (
+                  event.key === "Enter" &&
+                  !event.shiftKey &&
+                  !event.nativeEvent.isComposing &&
+                  !isBanned(people, user?.uid)
+                ) {
+                  event.preventDefault();
+                  event.currentTarget.form?.requestSubmit();
+                }
+              }}
+              placeholder={t("gammaChat.messagePlaceholder", { chat: chatName })}
+              disabled={isBanned(people, user?.uid)}
+              aria-label={`Message ${chatName}`}
+            />
+            <Button type="submit" disabled={!draft.trim() || isBanned(people, user?.uid)}>
+              {t("gammaChat.send")}
+            </Button>
+          </ComposerRow>
+        </Composer>
       </Page>
     </>
   );

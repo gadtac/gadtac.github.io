@@ -16,6 +16,7 @@ import {
   scoreDeltaForAttempt,
 } from "../game/contest-spec";
 import SideMenu from "./sidemenu";
+import Challenge from "./challenge";
 import { stripPearlMarkers } from "./editor-settings-modal";
 import { useLanguage } from "../language";
 import { usePageTitle } from "../page-title";
@@ -267,6 +268,11 @@ interface ProblemData {
   linkAccess?: boolean;
   allowUseInProblemSets?: boolean;
   readers?: string[];
+  coursePublicAccess?: boolean;
+  courseLinkAccess?: boolean;
+  courseReaders?: string[];
+  isChallenge?: boolean;
+  exampleAnswer?: string;
 }
 
 interface ScorePenaltyBoxProps {
@@ -326,6 +332,7 @@ export default function ViewProblem() {
   const [notFound, setNotFound] = useState(false);
   const [isRegistered, setIsRegistered] = useState(false);
   const [userID, setUserID] = useState<string | null>(null);
+  const [authReady, setAuthReady] = useState(false);
 
   const [title, setTitle] = useState("");
   usePageTitle(title);
@@ -349,13 +356,16 @@ export default function ViewProblem() {
     const auth = getAuth();
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       setUserID(user ? user.uid : null);
+      setAuthReady(true);
     });
     return () => unsubscribe();
   }, []);
 
   useEffect(() => {
     const fetchProblem = async () => {
-      if (!problemID) return;
+      if (!problemID || !authReady) return;
+      setLoading(true);
+      setNotFound(false);
       try {
         const problemRef = doc(db, "localProblems", problemID);
         const problemSnap = await getDoc(problemRef);
@@ -367,12 +377,18 @@ export default function ViewProblem() {
 
         const data = problemSnap.data() as ProblemData;
         const readerIds = Array.isArray(data.readers) ? data.readers : [];
+        const courseReaderIds = Array.isArray(data.courseReaders)
+          ? data.courseReaders
+          : [];
         if (
           data.isPublic !== true &&
           data.linkAccess !== true &&
+          data.coursePublicAccess !== true &&
+          data.courseLinkAccess !== true &&
           data.allowUseInProblemSets !== true &&
           data.ownerId !== userID &&
-          !readerIds.includes(userID ?? "")
+          !readerIds.includes(userID ?? "") &&
+          !courseReaderIds.includes(userID ?? "")
         ) {
           setNotFound(true);
           return;
@@ -449,7 +465,7 @@ export default function ViewProblem() {
     };
 
     fetchProblem();
-  }, [problemID, userID]);
+  }, [authReady, problemID, userID]);
 
   useEffect(() => {
     if (answerType === "str" || answerType === "latex") {
@@ -729,7 +745,7 @@ export default function ViewProblem() {
               }
               if (!window.confirm(t("problems.deleteConfirm"))) return;
               void deleteDoc(doc(db, "localProblems", problemID))
-                .then(() => navigate("/create-local-problem"))
+                .then(() => navigate("/notes"))
                 .catch((deleteError) => {
                   console.error(deleteError);
                   alert(deleteError instanceof Error ? deleteError.message : "Could not delete the problem.");
@@ -753,6 +769,14 @@ export default function ViewProblem() {
         <ShowAnswerButton onClick={() => alert(`Answer: ${savedAnswer}`)}>
           {t("problems.showAnswer")}
         </ShowAnswerButton>
+      )}
+      {problemData?.isChallenge && problemID && (
+        <Challenge
+          resourceCollection="localProblems"
+          resourceId={problemID}
+          embedded
+          canViewExampleAnswer={hasSolved}
+        />
       )}
     </CenteredWrapper>
   );

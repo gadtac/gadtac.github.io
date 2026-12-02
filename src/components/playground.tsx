@@ -12,6 +12,8 @@ interface Problem {
   id: string;
   number: number;
   name: string;
+  path: string;
+  isChallenge: boolean;
   solvers: number;
   submissions: number;
   difficulty: string;
@@ -379,6 +381,16 @@ const ProblemNameCell = styled(Td)`
   }
 `;
 
+const ProblemCellLink = styled(Link)`
+  display: block;
+  color: inherit;
+  text-decoration: none;
+
+  &:hover {
+    text-decoration: underline;
+  }
+`;
+
 const CreateBar = styled.div`
   display: flex;
   flex-wrap: wrap;
@@ -460,22 +472,42 @@ export default function Playground() {
 
   useEffect(() => {
     const fetchProblems = async () => {
-      const q = collection(db, "problems");
-      const querySnapshot = await getDocs(q);
+      const [problemSnapshot, challengeSnapshot] = await Promise.all([
+        getDocs(collection(db, "problems")),
+        getDocs(collection(db, "challenges")),
+      ]);
       const list: Problem[] = [];
-      querySnapshot.forEach((doc) => {
+      problemSnapshot.forEach((doc) => {
         const data = doc.data();
         list.push({
           id: doc.id,
           number: data.number,
           name: data.name,
+          path: `/problems/${data.number}`,
+          isChallenge: data.isChallenge === true,
           solvers: data.solvers || 0,
           submissions: data.submissions || 0,
           difficulty: displayDifficulty(data),
           tags: normalizeProblemTags(data.tags),
         });
       });
-      list.sort((a, b) => a.number - b.number);
+      challengeSnapshot.forEach((doc) => {
+        const data = doc.data();
+        const number = Number(data.number);
+        if (!Number.isInteger(number)) return;
+        list.push({
+          id: `legacy-challenge-${doc.id}`,
+          number,
+          name: typeof data.name === "string" ? data.name : "Untitled Challenge",
+          path: `/problems/challenge-id-${doc.id}`,
+          isChallenge: true,
+          solvers: Array.isArray(data.participants) ? data.participants.length : 0,
+          submissions: typeof data.submissions === "number" ? data.submissions : 0,
+          difficulty: typeof data.difficulty === "string" ? data.difficulty : "0",
+          tags: [],
+        });
+      });
+      list.sort((a, b) => a.number - b.number || Number(a.isChallenge) - Number(b.isChallenge));
       setProblems(list);
     };
 
@@ -722,22 +754,27 @@ export default function Playground() {
             <tr key={problem.id}>
               <Td
                 $color={difficultyColors[problem.difficulty]}
-                onClick={() => navigate(`/problems/${problem.number}`)}
               >
-                {problem.number}
+                <ProblemCellLink to={problem.path}>{problem.number}</ProblemCellLink>
               </Td>
               <ProblemNameCell
                 $color={difficultyColors[problem.difficulty]}
-                onClick={() => navigate(`/problems/${problem.number}`)}
               >
-                {problem.name}
-                {problem.tags.length > 0 && (
-                  <ProblemTagList aria-label={t("playground.tags")}>
-                    {problem.tags.map((tag, index) => (
-                      <ProblemTag key={`${tag}-${index}`}>{tag}</ProblemTag>
-                    ))}
-                  </ProblemTagList>
-                )}
+                <ProblemCellLink to={problem.path}>
+                  {problem.isChallenge && (
+                    <span style={{ marginRight: 8, color: "#b28cff", fontWeight: 700 }}>
+                      Challenge
+                    </span>
+                  )}
+                  {problem.name}
+                  {problem.tags.length > 0 && (
+                    <ProblemTagList aria-label={t("playground.tags")}>
+                      {problem.tags.map((tag, index) => (
+                        <ProblemTag key={`${tag}-${index}`}>{tag}</ProblemTag>
+                      ))}
+                    </ProblemTagList>
+                  )}
+                </ProblemCellLink>
               </ProblemNameCell>
               <Td style={{ color: difficultyColors[problem.difficulty] }} >{problem.solvers}</Td>
               <Td style={{ color: difficultyColors[problem.difficulty] }}>{problem.submissions}</Td>
@@ -751,9 +788,6 @@ export default function Playground() {
       <CreateBar>
         <CreateButton type="button" onClick={() => navigate("/create-problem")}>
           {t("playground.createProblem")}
-        </CreateButton>
-        <CreateButton type="button" onClick={() => navigate("/create-local-problem")}>
-          {t("playground.createLocalProblem")}
         </CreateButton>
       </CreateBar>
     </Wrapper>

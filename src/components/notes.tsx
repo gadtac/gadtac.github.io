@@ -54,7 +54,11 @@ import {
 import {
   EDITOR_RESTORE_PROMPT,
   clearNotesDraft,
-  notesDraftHasContent,
+  isRestorableNotesDraft,
+  NOTES_DRAFT_MIN_CONTENT_BYTES,
+  NOTES_DRAFT_MIN_EDIT_DURATION_MS,
+  notesDraftContentBytes,
+  notesDraftSignature,
   readNotesDraft,
   writeNotesDraft,
   type NotesDraft,
@@ -64,6 +68,7 @@ import RestoreDeletedWork from "./restore-deleted-work";
 import { DROPDOWN_CLOSE_DELAY_MS } from "../game/dropdown";
 import ResourceShareDialog from "./resource-share-dialog";
 import { useLanguage } from "../language";
+import { useLocalProblemEditor } from "./local-problem-editor";
 
 type Notebook = {
   id: string;
@@ -78,6 +83,82 @@ type Notebook = {
   readers?: string[];
   linkAccess?: boolean;
 };
+
+type LocalProblemPortfolioEntry = {
+  id: string;
+  title: string;
+};
+
+const lastEditorWorkKey = (uid: string) => `gadtac-last-editor-work:${uid}`;
+
+function isEmbeddedWidgetView() {
+  return window.self !== window.top;
+}
+
+function isEditorWorkPath(path: string) {
+  if (path.startsWith("/notes/")) return path.length > "/notes/".length;
+  if (!path.startsWith("/notes?")) return false;
+  return new URLSearchParams(path.slice("/notes?".length)).has("localProblem");
+}
+
+function readLastEditorWork(uid: string) {
+  if (isEmbeddedWidgetView()) return null;
+  try {
+    const path = window.localStorage.getItem(lastEditorWorkKey(uid));
+    if (!path) return null;
+    if (isEditorWorkPath(path)) return path;
+    window.localStorage.removeItem(lastEditorWorkKey(uid));
+    return null;
+  } catch (error) {
+    console.error("Could not read the last open editor:", error);
+    return null;
+  }
+}
+
+function writeLastEditorWork(uid: string, path: string) {
+  if (isEmbeddedWidgetView()) return;
+  try {
+    window.localStorage.setItem(lastEditorWorkKey(uid), path);
+  } catch (error) {
+    console.error("Could not remember the last open editor:", error);
+  }
+}
+
+function clearLastEditorWork(uid: string) {
+  if (isEmbeddedWidgetView()) return;
+  try {
+    window.localStorage.removeItem(lastEditorWorkKey(uid));
+  } catch (error) {
+    console.error("Could not clear the last open editor:", error);
+  }
+}
+
+function clearLastEditorWorkForPath(uid: string, path: string) {
+  const savedPath = readLastEditorWork(uid);
+  if (savedPath?.split("?")[0] === path) clearLastEditorWork(uid);
+}
+
+function clearLastLocalProblemWork(uid: string, id: string) {
+  const savedPath = readLastEditorWork(uid);
+  if (!savedPath?.startsWith("/notes?")) return;
+  const params = new URLSearchParams(savedPath.slice("/notes?".length));
+  if (params.get("localProblem") === id) clearLastEditorWork(uid);
+}
+
+function notebookEditorPath(id: string, editToken: string | null, pageIndex = 0) {
+  const path = `/notes/${encodeURIComponent(id)}`;
+  const params = new URLSearchParams();
+  if (editToken) params.set("edit", editToken);
+  if (pageIndex > 0) params.set("page", String(pageIndex + 1));
+  const query = params.toString();
+  return query ? `${path}?${query}` : path;
+}
+
+function localProblemEditorPath(id: string, editToken: string | null) {
+  const params = new URLSearchParams({ localProblem: id });
+  if (editToken) params.set("edit", editToken);
+  return `/notes?${params.toString()}`;
+}
 
 const AccessCard = styled.div`
   max-width: 640px;
@@ -247,7 +328,11 @@ export default function Notes() {
   const auth = getAuth();
   const navigate = useNavigate();
   const { projectId } = useParams<{ projectId: string }>();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const localProblemId = searchParams.get("localProblem");
+  const isLocalProblemMode = localProblemId !== null;
+  const editToken = searchParams.get("edit");
+  const pageParam = searchParams.get("page");
   const editorRef = useRef<GadtacTextEditorHandle>(null);
 
   const [user, setUser] = useState<User | null>(null);
@@ -258,7 +343,6 @@ export default function Notes() {
   const [isOwner, setIsOwner] = useState(false);
   const isCtrlPressed = useCtrlPressed();
   const [title, setTitle] = useState("");
-  usePageTitle(title);
   const [input, setInput] = useState("");
   const [kind, setKind] = useState<PortfolioKind>("notebook");
   const [pages, setPages] = useState<string[]>([""]);
@@ -267,13 +351,15 @@ export default function Notes() {
   const [grid, setGrid] = useState<string[][]>(() => emptyGrid());
   const [currentProjectId, setCurrentProjectId] = useState<string | null>(null);
   const [notebooks, setNotebooks] = useState<Notebook[]>([]);
+  const [localProblems, setLocalProblems] = useState<LocalProblemPortfolioEntry[]>([]);
   const [showList, setShowList] = useState(false);
   const [showCreateMenu, setShowCreateMenu] = useState(false);
   const createMenuTimer = useRef<number | null>(null);
   const restoreChecked = useRef(false);
+  const lastWorkRestoreAttemptedForUser = useRef<string | null>(null);
+  const suppressNextLastWorkRestore = useRef(false);
   const pendingDraftRef = useRef<NotesDraft | null>(null);
   const [sessionReady, setSessionReady] = useState(false);
-  const [showAccess, setShowAccess] = useState(false);
   const [editors, setEditors] = useState<SharedEditor[]>([]);
   const [inviteNickname, setInviteNickname] = useState("");
   const [accessBusy, setAccessBusy] = useState(false);
@@ -281,6 +367,77 @@ export default function Notes() {
   const [shareDialogOpen, setShareDialogOpen] = useState(false);
   const [sharedReaders, setSharedReaders] = useState<string[]>([]);
   const [linkAccess, setLinkAccess] = useState(false);
+  const draftBaselineRef = useRef<string | null>(null);
+  const editStartedAtRef = useRef<number | null>(null);
+
+  const openLocalProblem = (
+    id: string,
+    editToken?: string | null,
+    skipConfirmation = false
+  ) => {
+    if (!skipConfirmation && !confirmDiscardCurrentEditor()) return;
+    if (!isLocalProblemMode) {
+      resetDraft("notebook");
+      setCurrentProjectId(null);
+      setReadonly(false);
+      setAccessDenied(false);
+      setIsOwner(false);
+      setError(null);
+    }
+    const next = new URLSearchParams(searchParams);
+    next.set("localProblem", id);
+    next.delete("page");
+    if (editToken) next.set("edit", editToken);
+    else next.delete("edit");
+    setSearchParams(next);
+    setShowList(false);
+    setShowCreateMenu(false);
+  };
+
+  const closeLocalProblem = () => {
+    suppressNextLastWorkRestore.current = true;
+    const next = new URLSearchParams(searchParams);
+    next.delete("localProblem");
+    next.delete("edit");
+    setSearchParams(next, { replace: true });
+  };
+
+  const updateLocalProblem = (entry: LocalProblemPortfolioEntry) => {
+    setLocalProblems((current) => [
+      entry,
+      ...current.filter((problem) => problem.id !== entry.id),
+    ]);
+  };
+
+  const localProblemEditor = useLocalProblemEditor({
+    active: isLocalProblemMode,
+    projectId: localProblemId && localProblemId !== "new" ? localProblemId : undefined,
+    editToken,
+    user,
+    onOpen: (id) => openLocalProblem(id, null, true),
+    onClose: closeLocalProblem,
+    onSaved: updateLocalProblem,
+    onDeleted: (id) => {
+      setLocalProblems((current) => current.filter((problem) => problem.id !== id));
+      if (user) clearLastLocalProblemWork(user.uid, id);
+    },
+  });
+  usePageTitle(isLocalProblemMode ? localProblemEditor.title : title);
+
+  const confirmDiscardCurrentEditor = () => {
+    const hasChanges = isLocalProblemMode
+      ? localProblemEditor.isDirty
+      : draftBaselineRef.current !== null &&
+        notesDraftSignature(snapshotDraft()) !== draftBaselineRef.current;
+    return (
+      !hasChanges ||
+      window.confirm("This document has unsaved changes. Continue without saving?")
+    );
+  };
+
+  const requestNewNote = (nextKind: PortfolioKind = "notebook") => {
+    if (confirmDiscardCurrentEditor()) resetToNewNote(nextKind);
+  };
 
   useEffect(() => {
     const unsubscribe = auth.onAuthStateChanged((nextUser) => {
@@ -322,7 +479,6 @@ export default function Notes() {
         setError(null);
         setCurrentProjectId(null);
         setEditors([]);
-        setShowAccess(false);
         setSharedReaders([]);
         setLinkAccess(false);
         setSessionReady(true);
@@ -330,7 +486,6 @@ export default function Notes() {
       }
 
       try {
-        const editToken = searchParams.get("edit");
         if (editToken) {
           try {
             await claimEditAccess("notebooks", projectId, user.uid, editToken);
@@ -341,6 +496,7 @@ export default function Notes() {
 
         const notebookSnap = await getDoc(doc(db, "notebooks", projectId));
         if (!notebookSnap.exists()) {
+          clearLastEditorWorkForPath(user.uid, notebookEditorPath(projectId, null));
           setAccessDenied(false);
           setError("Notebook not found");
           setTitle("");
@@ -352,6 +508,19 @@ export default function Notes() {
         }
 
         const notebook = notebookSnap.data();
+        const notebookKind = asPortfolioKind(notebook.kind);
+        const notebookPages = Array.isArray(notebook.pages)
+          ? notebook.pages.filter((page): page is string => typeof page === "string")
+          : typeof notebook.context === "string" && notebook.context
+            ? [notebook.context]
+            : [""];
+        const requestedPageNumber = Number(pageParam);
+        const selectedPageIndex =
+          notebookKind === "notebook" &&
+          Number.isInteger(requestedPageNumber) &&
+          requestedPageNumber > 0
+            ? Math.min(requestedPageNumber - 1, Math.max(0, notebookPages.length - 1))
+            : 0;
         const ownerId = notebookOwnerId(notebook);
         const owned = ownerId === user.uid;
         const isAuthor = Array.isArray(notebook.authors) && notebook.authors.includes(user.uid);
@@ -363,6 +532,7 @@ export default function Notes() {
         const hasReadAccess =
           notebook.linkAccess === true || readers.includes(user.uid);
         if (!canWrite && !hasReadAccess) {
+          clearLastEditorWorkForPath(user.uid, notebookEditorPath(projectId, null));
           setAccessDenied(true);
           setError(null);
           setTitle("");
@@ -370,7 +540,6 @@ export default function Notes() {
           setCurrentProjectId(projectId);
           setReadonly(true);
           setIsOwner(false);
-          setShowAccess(false);
           return;
         }
 
@@ -380,7 +549,11 @@ export default function Notes() {
         setSharedReaders(readers);
         setLinkAccess(notebook.linkAccess === true);
         setError(null);
-        applyDocument(notebook);
+        applyDocument(notebook, projectId);
+        if (notebookKind === "notebook") {
+          setPageIndex(selectedPageIndex);
+          setInput(notebookPages[selectedPageIndex] || "");
+        }
         setCurrentProjectId(projectId);
         const pending = pendingDraftRef.current;
         if (pending && pending.projectId === projectId) {
@@ -392,6 +565,7 @@ export default function Notes() {
         else setEditors([]);
       } catch (err) {
         if (isPermissionDenied(err)) {
+          clearLastEditorWorkForPath(user.uid, notebookEditorPath(projectId, null));
           setAccessDenied(true);
           setError(null);
           setTitle("");
@@ -408,25 +582,40 @@ export default function Notes() {
     };
 
     void fetchNotebook();
-  }, [projectId, user, searchParams]);
+  }, [projectId, user, editToken, pageParam]);
 
   useEffect(() => {
     const fetchUserNotebooks = async () => {
       if (!user) return;
       try {
         const notebooksRef = collection(db, "notebooks");
-        const [owned, authored, shared] = await Promise.all([
+        const [owned, authored, shared, ownedLocalProblems] = await Promise.all([
           getDocs(query(notebooksRef, where("owner", "==", user.uid))),
           getDocs(query(notebooksRef, where("authors", "array-contains", user.uid))),
           getDocs(query(notebooksRef, where("readers", "array-contains", user.uid))),
+          getDocs(
+            query(
+              collection(db, "localProblems"),
+              where("ownerId", "==", user.uid)
+            )
+          ),
         ]);
         const byId = new Map<string, Notebook>();
         [...owned.docs, ...authored.docs, ...shared.docs].forEach((docSnap) => {
           byId.set(docSnap.id, { id: docSnap.id, ...docSnap.data() });
         });
         setNotebooks([...byId.values()]);
+        setLocalProblems(
+          ownedLocalProblems.docs.map((problem) => ({
+            id: problem.id,
+            title:
+              typeof problem.data().title === "string" && problem.data().title.trim()
+                ? problem.data().title
+                : problem.id,
+          }))
+        );
       } catch (err) {
-        setError("Error fetching your notebooks: " + (err instanceof Error ? err.message : String(err)));
+        setError("Error fetching your portfolio: " + (err instanceof Error ? err.message : String(err)));
       }
     };
 
@@ -434,20 +623,88 @@ export default function Notes() {
   }, [user]);
 
   useEffect(() => {
-    if (!user || !sessionReady || restoreChecked.current || readonly || accessDenied) return;
+    if (!user) return;
+    if (
+      isLocalProblemMode &&
+      localProblemId &&
+      localProblemId !== "new" &&
+      localProblemEditor.projectId === localProblemId &&
+      !localProblemEditor.error
+    ) {
+      writeLastEditorWork(
+        user.uid,
+        localProblemEditorPath(localProblemId, editToken)
+      );
+      return;
+    }
+    if (
+      !isLocalProblemMode &&
+      projectId &&
+      sessionReady &&
+      currentProjectId === projectId &&
+      !accessDenied &&
+      !error
+    ) {
+      writeLastEditorWork(user.uid, notebookEditorPath(projectId, editToken, pageIndex));
+    }
+  }, [
+    user,
+    isLocalProblemMode,
+    localProblemId,
+    localProblemEditor.projectId,
+    localProblemEditor.error,
+    editToken,
+    projectId,
+    sessionReady,
+    currentProjectId,
+    accessDenied,
+    error,
+    pageIndex,
+  ]);
+
+  useEffect(() => {
+    if (
+      isEmbeddedWidgetView() ||
+      !user ||
+      !sessionReady ||
+      restoreChecked.current ||
+      readonly ||
+      accessDenied ||
+      isLocalProblemMode
+    ) return;
     restoreChecked.current = true;
     const draft = readNotesDraft(user.uid);
-    if (!draft || !notesDraftHasContent(draft)) return;
+    if (!draft || !isRestorableNotesDraft(draft)) {
+      clearNotesDraft(user.uid);
+      return;
+    }
+    if (draftBaselineRef.current === null) {
+      establishDraftBaseline(snapshotDraft());
+    }
     const current = snapshotDraft();
     const same =
       draft.projectId === current.projectId &&
-      draft.kind === current.kind &&
-      draft.title === current.title &&
-      draft.input === current.input &&
-      JSON.stringify(draft.pages) === JSON.stringify(current.pages) &&
-      JSON.stringify(draft.items) === JSON.stringify(current.items) &&
-      JSON.stringify(draft.grid) === JSON.stringify(current.grid);
-    if (same) return;
+      notesDraftSignature(draft) === notesDraftSignature(current);
+    if (same) {
+      clearNotesDraft(user.uid);
+      return;
+    }
+    const lastActivePath = readLastEditorWork(user.uid);
+    if (
+      draft.projectId &&
+      draft.projectId !== projectId &&
+      lastActivePath &&
+      lastActivePath.split("?")[0] !== notebookEditorPath(draft.projectId, null)
+    ) {
+      return;
+    }
+    if (
+      !draft.projectId &&
+      projectId &&
+      lastActivePath?.split("?")[0] === notebookEditorPath(projectId, null)
+    ) {
+      return;
+    }
     const offerKey = `gadtac-restore-offered:${user.uid}:${draft.savedAt}`;
     if (sessionStorage.getItem(offerKey)) return;
     sessionStorage.setItem(offerKey, "1");
@@ -460,25 +717,70 @@ export default function Notes() {
       navigate(`/notes/${draft.projectId}`);
       return;
     }
+    if (!draft.projectId) clearLastEditorWork(user.uid);
     applyDraft(draft);
     if (!draft.projectId && projectId) {
       navigate("/notes");
     }
-  }, [user, sessionReady, readonly, accessDenied, projectId, navigate]);
+  }, [user, sessionReady, readonly, accessDenied, isLocalProblemMode, projectId, navigate]);
 
   useEffect(() => {
-    if (!user || !sessionReady || !restoreChecked.current || readonly || accessDenied) return;
-    const timer = window.setTimeout(() => {
-      const draft = snapshotDraft();
-      if (notesDraftHasContent(draft)) writeNotesDraft(user.uid, draft);
-      else clearNotesDraft(user.uid);
-    }, 400);
+    if (!user) {
+      lastWorkRestoreAttemptedForUser.current = null;
+      suppressNextLastWorkRestore.current = false;
+      return;
+    }
+    if (isEmbeddedWidgetView()) return;
+    if (projectId || isLocalProblemMode) {
+      lastWorkRestoreAttemptedForUser.current = null;
+      return;
+    }
+    if (lastWorkRestoreAttemptedForUser.current === user.uid) return;
+    lastWorkRestoreAttemptedForUser.current = user.uid;
+    if (suppressNextLastWorkRestore.current) {
+      suppressNextLastWorkRestore.current = false;
+      return;
+    }
+    const lastWork = readLastEditorWork(user.uid);
+    if (lastWork) navigate(lastWork, { replace: true });
+  }, [user, projectId, isLocalProblemMode, navigate]);
+
+  useEffect(() => {
+    if (
+      !user ||
+      !sessionReady ||
+      !restoreChecked.current ||
+      readonly ||
+      accessDenied ||
+      isLocalProblemMode
+    ) return;
+    const draft = snapshotDraft();
+    const signature = notesDraftSignature(draft);
+    if (draftBaselineRef.current === null) {
+      establishDraftBaseline(draft);
+      return;
+    }
+    if (signature === draftBaselineRef.current) {
+      editStartedAtRef.current = null;
+      return;
+    }
+    const editStartedAt = editStartedAtRef.current ?? Date.now();
+    editStartedAtRef.current = editStartedAt;
+    if (notesDraftContentBytes(draft) <= NOTES_DRAFT_MIN_CONTENT_BYTES) return;
+
+    const elapsed = Date.now() - editStartedAt;
+    const delay =
+      elapsed <= NOTES_DRAFT_MIN_EDIT_DURATION_MS
+        ? NOTES_DRAFT_MIN_EDIT_DURATION_MS - elapsed + 1
+        : 400;
+    const timer = window.setTimeout(persistEligibleDraft, delay);
     return () => window.clearTimeout(timer);
   }, [
     user,
     sessionReady,
     readonly,
     accessDenied,
+    isLocalProblemMode,
     currentProjectId,
     kind,
     title,
@@ -492,9 +794,8 @@ export default function Notes() {
   useEffect(() => {
     if (!user) return;
     const flush = () => {
-      if (readonly || accessDenied) return;
-      const draft = snapshotDraft();
-      if (notesDraftHasContent(draft)) writeNotesDraft(user.uid, draft);
+      if (readonly || accessDenied || isLocalProblemMode) return;
+      persistEligibleDraft();
     };
     const onHide = () => {
       if (document.visibilityState === "hidden") flush();
@@ -505,16 +806,42 @@ export default function Notes() {
       window.removeEventListener("beforeunload", flush);
       document.removeEventListener("visibilitychange", onHide);
     };
-  }, [user, readonly, accessDenied, currentProjectId, kind, title, input, pages, pageIndex, items, grid]);
+  }, [
+    user,
+    readonly,
+    accessDenied,
+    isLocalProblemMode,
+    currentProjectId,
+    kind,
+    title,
+    input,
+    pages,
+    pageIndex,
+    items,
+    grid,
+  ]);
 
   const resetDraft = (nextKind: PortfolioKind) => {
+    const nextGrid = emptyGrid();
     setKind(nextKind);
     setTitle("");
     setInput("");
     setPages([""]);
     setPageIndex(0);
     setItems([]);
-    setGrid(emptyGrid());
+    setGrid(nextGrid);
+    establishDraftBaseline({
+      projectId: null,
+      kind: nextKind,
+      title: "",
+      pages: [""],
+      pageIndex: 0,
+      items: [],
+      grid: nextGrid,
+      input: "",
+      savedAt: Date.now(),
+      editStartedAt: Date.now(),
+    });
   };
 
   const applyDocument = (notebook: {
@@ -524,13 +851,14 @@ export default function Notes() {
     pages?: unknown;
     items?: unknown;
     grid?: unknown;
-  }) => {
+  }, notebookId: string | null = null) => {
     const nextKind = asPortfolioKind(notebook.kind);
+    const nextTitle = typeof notebook.title === "string" ? notebook.title : "";
     setKind(nextKind);
-    setTitle(typeof notebook.title === "string" ? notebook.title : "");
+    setTitle(nextTitle);
     if (nextKind === "list") {
       const raw = Array.isArray(notebook.items) ? notebook.items : [];
-      setItems(
+      const nextItems =
         raw.map((entry) => {
           const data = entry as Partial<ListItem>;
           return {
@@ -538,25 +866,50 @@ export default function Notes() {
             text: typeof data.text === "string" ? data.text : "",
             checked: Boolean(data.checked),
           };
-        })
-      );
+        });
+      setItems(nextItems);
       setPages([""]);
       setPageIndex(0);
       setInput("");
-      setGrid(emptyGrid());
+      const nextGrid = emptyGrid();
+      setGrid(nextGrid);
+      establishDraftBaseline({
+        projectId: notebookId,
+        kind: nextKind,
+        title: nextTitle,
+        pages: [""],
+        pageIndex: 0,
+        items: nextItems,
+        grid: nextGrid,
+        input: "",
+        savedAt: Date.now(),
+        editStartedAt: Date.now(),
+      });
       return;
     }
     if (nextKind === "spreadsheet") {
       const raw = Array.isArray(notebook.grid) ? notebook.grid : emptyGrid();
-      setGrid(
+      const nextGrid =
         raw.map((row) =>
           Array.isArray(row) ? row.map((cell) => (typeof cell === "string" ? cell : "")) : []
-        )
-      );
+        );
+      setGrid(nextGrid);
       setPages([""]);
       setPageIndex(0);
       setInput("");
       setItems([]);
+      establishDraftBaseline({
+        projectId: notebookId,
+        kind: nextKind,
+        title: nextTitle,
+        pages: [""],
+        pageIndex: 0,
+        items: [],
+        grid: nextGrid,
+        input: "",
+        savedAt: Date.now(),
+        editStartedAt: Date.now(),
+      });
       return;
     }
     const loadedPages = Array.isArray(notebook.pages)
@@ -568,7 +921,20 @@ export default function Notes() {
     setPageIndex(0);
     setInput(loadedPages[0] || "");
     setItems([]);
-    setGrid(emptyGrid());
+    const nextGrid = emptyGrid();
+    setGrid(nextGrid);
+    establishDraftBaseline({
+      projectId: notebookId,
+      kind: nextKind,
+      title: nextTitle,
+      pages: loadedPages.length > 0 ? loadedPages : [""],
+      pageIndex: 0,
+      items: [],
+      grid: nextGrid,
+      input: loadedPages[0] || "",
+      savedAt: Date.now(),
+      editStartedAt: Date.now(),
+    });
   };
 
   const applyDraft = (draft: NotesDraft) => {
@@ -579,7 +945,7 @@ export default function Notes() {
       items: draft.items,
       grid: draft.grid,
       context: draft.input,
-    });
+    }, draft.projectId);
     setPageIndex(Math.min(Math.max(0, draft.pageIndex), Math.max(0, draft.pages.length - 1)));
     if (draft.kind === "notebook") {
       setInput(draft.pages[draft.pageIndex] ?? draft.input ?? "");
@@ -597,7 +963,29 @@ export default function Notes() {
     grid,
     input,
     savedAt: Date.now(),
+    editStartedAt: editStartedAtRef.current ?? Date.now(),
   });
+
+  const establishDraftBaseline = (draft: NotesDraft) => {
+    draftBaselineRef.current = notesDraftSignature(draft);
+    editStartedAtRef.current = null;
+  };
+
+  const persistEligibleDraft = () => {
+    if (!user || readonly || accessDenied) return;
+    const draft = snapshotDraft();
+    const editStartedAt = editStartedAtRef.current;
+    if (
+      editStartedAt === null ||
+      draftBaselineRef.current === null ||
+      notesDraftSignature(draft) === draftBaselineRef.current ||
+      notesDraftContentBytes(draft) <= NOTES_DRAFT_MIN_CONTENT_BYTES ||
+      Date.now() - editStartedAt <= NOTES_DRAFT_MIN_EDIT_DURATION_MS
+    ) {
+      return;
+    }
+    writeNotesDraft(user.uid, { ...draft, editStartedAt, savedAt: Date.now() });
+  };
 
   const flushNotebookPages = () => {
     const next = [...pages];
@@ -605,12 +993,18 @@ export default function Notes() {
     return next;
   };
 
-  const resetToNewNote = (nextKind: PortfolioKind = "notebook") => {
+  const resetToNewNote = (
+    nextKind: PortfolioKind = "notebook",
+    preserveLastWork = false
+  ) => {
+    if (user) {
+      suppressNextLastWorkRestore.current = true;
+      if (!preserveLastWork) clearLastEditorWork(user.uid);
+    }
     resetDraft(nextKind);
     setCurrentProjectId(null);
     setError(null);
     setShowList(false);
-    setShowAccess(false);
     setShowCreateMenu(false);
     setReadonly(false);
     setAccessDenied(false);
@@ -674,6 +1068,7 @@ export default function Notes() {
           ...payload,
           updatedAt: new Date().toISOString(),
         });
+        writeLastEditorWork(user.uid, notebookEditorPath(currentProjectId, editToken, pageIndex));
       } else {
         const newNotebookRef = doc(collection(db, "notebooks"));
         await setDoc(newNotebookRef, {
@@ -685,8 +1080,10 @@ export default function Notes() {
         });
         setCurrentProjectId(newNotebookRef.id);
         setIsOwner(true);
+        writeLastEditorWork(user.uid, notebookEditorPath(newNotebookRef.id, null, pageIndex));
         navigate(`/notes/${newNotebookRef.id}`);
       }
+      establishDraftBaseline(snapshotDraft());
       if (user) clearNotesDraft(user.uid);
       return true;
     } catch (err) {
@@ -727,7 +1124,9 @@ export default function Notes() {
       setCurrentProjectId(newNotebookRef.id);
       setIsOwner(true);
       setReadonly(false);
+      writeLastEditorWork(user.uid, notebookEditorPath(newNotebookRef.id, null, pageIndex));
       navigate(`/notes/${newNotebookRef.id}`);
+      establishDraftBaseline(snapshotDraft());
       clearNotesDraft(user.uid);
       return true;
     } catch (err) {
@@ -853,15 +1252,15 @@ export default function Notes() {
           "Are you sure you want to exit without saving? Unsaved changes will be lost."
         )
       ) {
-        if (user) writeNotesDraft(user.uid, snapshotDraft());
-        resetToNewNote();
+        persistEligibleDraft();
+        resetToNewNote("notebook", true);
       }
       return;
     }
     const success = await handleSave();
     if (success) {
       alert("Notebook saved successfully!");
-      resetToNewNote();
+      resetToNewNote("notebook", true);
     }
   };
 
@@ -937,7 +1336,7 @@ export default function Notes() {
           <RestoreDeletedWork
             uid={user.uid}
             onRestored={(notebookId, data) => {
-              applyDocument(data);
+              applyDocument(data, notebookId);
               setCurrentProjectId(notebookId);
               setIsOwner(true);
               setReadonly(false);
@@ -957,11 +1356,13 @@ export default function Notes() {
       <GadtacTextEditor
         ref={editorRef}
         user={user}
-        accent={PORTFOLIO_COLORS[kind]}
+        accent={isLocalProblemMode ? PORTFOLIO_COLORS.localProblem : PORTFOLIO_COLORS[kind]}
         status={
-          currentProjectId
-            ? `${readonly ? "Viewing" : "Editing"} ${PORTFOLIO_LABELS[kind].toLowerCase()} "${title.trim() || currentProjectId}"`
-            : `New unsaved ${PORTFOLIO_LABELS[kind].toLowerCase()}`
+          isLocalProblemMode
+            ? localProblemEditor.status
+            : currentProjectId
+              ? `${readonly ? "Viewing" : "Editing"} ${PORTFOLIO_LABELS[kind].toLowerCase()} "${title.trim() || currentProjectId}"`
+              : `New unsaved ${PORTFOLIO_LABELS[kind].toLowerCase()}`
         }
         statusAction={
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", flexShrink: 0, justifyContent: "flex-end" }}>
@@ -973,23 +1374,25 @@ export default function Notes() {
                 {showList ? "Hide my portfolio" : "View my portfolio"}
               </Button>
             )}
-            {currentProjectId && isOwner ? (
+            {isLocalProblemMode &&
+            localProblemEditor.projectId &&
+            localProblemEditor.canShare ? (
+              <Button
+                style={{ padding: "4px 10px", fontSize: "13px" }}
+                onClick={localProblemEditor.onOpenShare}
+              >
+                {t("resourceShare.manageSharing")}
+              </Button>
+            ) : null}
+            {!isLocalProblemMode && currentProjectId && isOwner ? (
               <Button
                 style={{ padding: "4px 10px", fontSize: "13px" }}
                 onClick={() => {
-                  setShowAccess((open) => !open);
+                  setShareDialogOpen(true);
                   if (currentProjectId) void loadEditors(currentProjectId);
                 }}
               >
-                {showAccess ? "Hide access" : "Manage access"}
-              </Button>
-            ) : null}
-            {currentProjectId && isOwner ? (
-              <Button
-                style={{ padding: "4px 10px", fontSize: "13px" }}
-                onClick={() => setShareDialogOpen(true)}
-              >
-                {t("resourceShare.sharePrivately")}
+                {t("notes.manageEditors")}
               </Button>
             ) : null}
             {!readonly ? (
@@ -1000,7 +1403,7 @@ export default function Notes() {
                     fontSize: "13px",
                     backgroundColor: PORTFOLIO_COLORS.notebook,
                   }}
-                  onClick={() => resetToNewNote("notebook")}
+                  onClick={() => requestNewNote("notebook")}
                 >
                   Create a new notebook
                 </Button>
@@ -1035,16 +1438,23 @@ export default function Notes() {
                       <MoreItem
                         type="button"
                         $color={PORTFOLIO_COLORS.list}
-                        onClick={() => resetToNewNote("list")}
+                        onClick={() => requestNewNote("list")}
                       >
                         Create a new list
                       </MoreItem>
                       <MoreItem
                         type="button"
                         $color={PORTFOLIO_COLORS.spreadsheet}
-                        onClick={() => resetToNewNote("spreadsheet")}
+                        onClick={() => requestNewNote("spreadsheet")}
                       >
                         Create a new spreadsheet
+                      </MoreItem>
+                      <MoreItem
+                        type="button"
+                        $color={PORTFOLIO_COLORS.localProblem}
+                        onClick={() => openLocalProblem("new")}
+                      >
+                        Create a local problem
                       </MoreItem>
                     </MoreMenu>
                   ) : null}
@@ -1053,23 +1463,47 @@ export default function Notes() {
             ) : null}
           </div>
         }
-        error={error ? <ErrorMessage>{error}</ErrorMessage> : null}
-        title={title}
+        error={
+          isLocalProblemMode
+            ? localProblemEditor.error
+              ? <ErrorMessage>{localProblemEditor.error}</ErrorMessage>
+              : null
+            : error
+              ? <ErrorMessage>{error}</ErrorMessage>
+              : null
+        }
+        title={isLocalProblemMode ? localProblemEditor.title : title}
         onTitleChange={(next) => {
-          setTitle(next);
-          setError(null);
+          if (isLocalProblemMode) {
+            localProblemEditor.onTitleChange(next);
+          } else {
+            setTitle(next);
+            setError(null);
+          }
         }}
-        titlePlaceholder={`Enter ${PORTFOLIO_LABELS[kind].toLowerCase()} title...`}
-        titleDisabled={readonly}
-        value={input}
+        titlePlaceholder={
+          isLocalProblemMode
+            ? localProblemEditor.titlePlaceholder
+            : `Enter ${PORTFOLIO_LABELS[kind].toLowerCase()} title...`
+        }
+        titleDisabled={isLocalProblemMode ? localProblemEditor.readonly : readonly}
+        value={isLocalProblemMode ? localProblemEditor.input : input}
         onChange={(next) => {
-          setInput(next);
-          setError(null);
+          if (isLocalProblemMode) {
+            localProblemEditor.onInputChange(next);
+          } else {
+            setInput(next);
+            setError(null);
+          }
         }}
-        placeholder="Write your notes here..."
-        readOnly={readonly}
+        placeholder={
+          isLocalProblemMode ? localProblemEditor.placeholder : "Write your notes here..."
+        }
+        readOnly={isLocalProblemMode ? localProblemEditor.readonly : readonly}
         header={
-          kind === "notebook" ? (
+          isLocalProblemMode ? (
+            localProblemEditor.header
+          ) : kind === "notebook" ? (
             <NotebookPageBar
               pageIndex={pageIndex}
               pageCount={pages.length}
@@ -1090,25 +1524,53 @@ export default function Notes() {
           ) : null
         }
         editorBody={
-          kind === "list" ? (
+          isLocalProblemMode ? undefined : kind === "list" ? (
             <ListEditor items={items} readOnly={readonly} onChange={setItems} />
           ) : kind === "spreadsheet" ? (
             <SpreadsheetEditor grid={grid} readOnly={readonly} onChange={setGrid} />
           ) : undefined
         }
         onSave={async () => {
+          if (isLocalProblemMode) {
+            const success = await localProblemEditor.onSave();
+            if (success) alert("Local problem saved successfully!");
+            return success;
+          }
           const success = await handleSave();
           if (success) alert("Notebook saved successfully!");
           return success;
         }}
         onSaveAs={async () => {
+          if (isLocalProblemMode) {
+            const success = await localProblemEditor.onSaveAs();
+            if (success) alert("Saved as a new local problem.");
+            return success;
+          }
           const success = await handleSaveAs();
           if (success) alert("Saved as a new notebook.");
           return success;
         }}
-        onExit={handleSaveAndExitOrExit}
-        onNew={() => resetToNewNote()}
-        onDelete={currentProjectId && isOwner ? () => deleteNotebookById(currentProjectId) : undefined}
+        onExit={
+          isLocalProblemMode
+            ? () => localProblemEditor.onExit(isCtrlPressed)
+            : handleSaveAndExitOrExit
+        }
+        onNew={
+          isLocalProblemMode
+            ? () => {
+                if (!confirmDiscardCurrentEditor()) return;
+                localProblemEditor.onNew();
+                openLocalProblem("new", null, true);
+              }
+            : () => requestNewNote()
+        }
+        onDelete={
+          isLocalProblemMode
+            ? localProblemEditor.onDelete
+            : currentProjectId && isOwner
+              ? () => deleteNotebookById(currentProjectId)
+              : undefined
+        }
         overlay={
           showList ? (
             <>
@@ -1119,95 +1581,85 @@ export default function Notes() {
                 </Button>
               </div>
               <ProjectList>
-                {notebooks.length === 0 ? (
+                {notebooks.length === 0 && localProblems.length === 0 ? (
                   <ProjectListItem>No saved items found.</ProjectListItem>
                 ) : (
-                  notebooks.map((notebook) => (
-                    <ProjectListItem key={notebook.id}>
-                      <ProjectTitleClickable
-                        onClick={() => {
-                          applyDocument(notebook);
-                          setCurrentProjectId(notebook.id);
-                          setReadonly(false);
-                          setAccessDenied(false);
-                          setIsOwner(true);
-                          setShowList(false);
-                          setError(null);
-                          editorRef.current?.closeFind();
-                          navigate(`/notes/${notebook.id}`);
-                        }}
-                      >
-                        <KindBadge $color={PORTFOLIO_COLORS[asPortfolioKind(notebook.kind)]}>
-                          {PORTFOLIO_LABELS[asPortfolioKind(notebook.kind)]}
-                        </KindBadge>
-                        {notebook.title || "(Untitled)"}
-                      </ProjectTitleClickable>
-                      <DeleteIconButton
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          void deleteNotebookById(notebook.id);
-                        }}
-                      >
-                        Delete
-                      </DeleteIconButton>
-                    </ProjectListItem>
-                  ))
+                  <>
+                    {notebooks.map((notebook) => (
+                      <ProjectListItem key={notebook.id}>
+                        <ProjectTitleClickable
+                          onClick={() => {
+                            if (!confirmDiscardCurrentEditor()) return;
+                            applyDocument(notebook, notebook.id);
+                            setCurrentProjectId(notebook.id);
+                            setReadonly(false);
+                            setAccessDenied(false);
+                            setIsOwner(true);
+                            setShowList(false);
+                            setError(null);
+                            editorRef.current?.closeFind();
+                            navigate(`/notes/${notebook.id}`);
+                          }}
+                        >
+                          <KindBadge $color={PORTFOLIO_COLORS[asPortfolioKind(notebook.kind)]}>
+                            {PORTFOLIO_LABELS[asPortfolioKind(notebook.kind)]}
+                          </KindBadge>
+                          {notebook.title || "(Untitled)"}
+                        </ProjectTitleClickable>
+                        <DeleteIconButton
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void deleteNotebookById(notebook.id);
+                          }}
+                        >
+                          Delete
+                        </DeleteIconButton>
+                      </ProjectListItem>
+                    ))}
+                    {localProblems.map((problem) => (
+                      <ProjectListItem key={problem.id}>
+                        <ProjectTitleClickable onClick={() => openLocalProblem(problem.id)}>
+                          <KindBadge $color={PORTFOLIO_COLORS.localProblem}>
+                            {t("title.localProblem")}
+                          </KindBadge>
+                          {problem.title}
+                        </ProjectTitleClickable>
+                        <DeleteIconButton
+                          type="button"
+                          disabled={localProblemEditor.loading}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void localProblemEditor.onDeleteById(problem.id, problem.title);
+                          }}
+                        >
+                          Delete
+                        </DeleteIconButton>
+                      </ProjectListItem>
+                    ))}
+                  </>
                 )}
               </ProjectList>
-            </>
-          ) : showAccess && isOwner ? (
-            <>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
-                <strong style={{ color: "#fff", fontSize: 18 }}>People with access</strong>
-                <Button type="button" onClick={() => setShowAccess(false)}>
-                  Hide access
-                </Button>
-              </div>
-              <p style={{ color: "#c5d4e3", margin: 0 }}>
-                Add someone by nickname, or send them an edit link. They can open this note later
-                without the link.
-              </p>
-              <AccessRow>
-                <AccessInput
-                  value={inviteNickname}
-                  placeholder="Nickname"
-                  onChange={(event) => setInviteNickname(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      void handleAddEditor();
-                    }
-                  }}
-                />
-                <Button type="button" disabled={accessBusy} onClick={() => void handleAddEditor()}>
-                  Add
-                </Button>
-              </AccessRow>
-              {accessError ? <ErrorMessage>{accessError}</ErrorMessage> : null}
-              <AccessList>
-                {editors.length === 0 ? (
-                  <AccessItem>No one else has access yet.</AccessItem>
-                ) : (
-                  editors.map((entry) => (
-                    <AccessItem key={entry.uid}>
-                      <span>{entry.nickname}</span>
-                      <DeleteIconButton
-                        type="button"
-                        disabled={accessBusy}
-                        onClick={() => void handleRemoveEditor(entry.uid)}
-                      >
-                        Remove
-                      </DeleteIconButton>
-                    </AccessItem>
-                  ))
-                )}
-              </AccessList>
             </>
           ) : null
         }
         toolbar={
           <>
-            {user && !readonly && (
+            {isLocalProblemMode && user && !localProblemEditor.readonly ? (
+              <Button
+                onClick={async () => {
+                  const success = await localProblemEditor.onSave();
+                  if (success) alert("Local problem saved successfully!");
+                }}
+                disabled={localProblemEditor.loading}
+              >
+                {localProblemEditor.loading
+                  ? "Saving..."
+                  : localProblemEditor.projectId
+                    ? "Update local problem"
+                    : "Save local problem"}
+              </Button>
+            ) : null}
+            {!isLocalProblemMode && user && !readonly && (
               <Button
                 onClick={async () => {
                   const success = await handleSave();
@@ -1222,7 +1674,48 @@ export default function Notes() {
                     : `Save ${PORTFOLIO_LABELS[kind].toLowerCase()}`}
               </Button>
             )}
-            {user && !readonly && (
+            {isLocalProblemMode && user ? (
+              <Button
+                warning={isCtrlPressed}
+                onClick={(event) => void localProblemEditor.onExit(event.ctrlKey)}
+                disabled={
+                  localProblemEditor.loading ||
+                  (!isCtrlPressed && !localProblemEditor.readonly && !user)
+                }
+              >
+                {localProblemEditor.readonly
+                  ? "Exit"
+                  : isCtrlPressed
+                    ? "Exit without saving"
+                    : "Save and exit"}
+              </Button>
+            ) : null}
+            {isLocalProblemMode &&
+            localProblemEditor.projectId &&
+            localProblemEditor.canShare ? (
+              <>
+                <Button
+                  onClick={() => void localProblemEditor.onCopyViewLink()}
+                  disabled={localProblemEditor.loading}
+                >
+                  Copy view link
+                </Button>
+                <Button
+                  onClick={() => void localProblemEditor.onCopyEditLink()}
+                  disabled={localProblemEditor.loading}
+                >
+                  Copy edit link
+                </Button>
+                <Button
+                  danger
+                  onClick={() => localProblemEditor.onDelete?.()}
+                  disabled={localProblemEditor.loading}
+                >
+                  Delete local problem
+                </Button>
+              </>
+            ) : null}
+            {!isLocalProblemMode && user && !readonly && (
               <Button
                 warning={isCtrlPressed}
                 onClick={(event) => void handleSaveAndExitOrExit(event.ctrlKey)}
@@ -1231,7 +1724,7 @@ export default function Notes() {
                 {isCtrlPressed ? "Exit without saving" : "Save and exit"}
               </Button>
             )}
-            {currentProjectId && isOwner && (
+            {!isLocalProblemMode && currentProjectId && isOwner && (
               <Button
                 onClick={async () => {
                   const link = `${window.location.origin}/notes/${currentProjectId}`;
@@ -1252,7 +1745,7 @@ export default function Notes() {
                 Copy note link
               </Button>
             )}
-            {currentProjectId && isOwner && (
+            {!isLocalProblemMode && currentProjectId && isOwner && (
               <Button
                 onClick={async () => {
                   try {
@@ -1268,19 +1761,20 @@ export default function Notes() {
                 Copy edit link
               </Button>
             )}
-            {currentProjectId && isOwner && (
+            {!isLocalProblemMode && currentProjectId && isOwner && (
               <Button danger onClick={() => void deleteNotebookById(currentProjectId)}>
                 {`Delete ${PORTFOLIO_LABELS[kind].toLowerCase()}`}
               </Button>
             )}
           </>
         }
+        children={isLocalProblemMode ? localProblemEditor.metadata : undefined}
       />
       {user ? (
         <RestoreDeletedWork
           uid={user.uid}
           onRestored={(notebookId, data) => {
-            applyDocument(data);
+            applyDocument(data, notebookId);
             setCurrentProjectId(notebookId);
             setIsOwner(true);
             setReadonly(false);
@@ -1302,11 +1796,58 @@ export default function Notes() {
           resourcePath={`/notes/${encodeURIComponent(currentProjectId)}`}
           sharedWith={sharedReaders}
           linkAccess={linkAccess}
+          editorManagement={
+            <>
+              <h3 style={{ margin: "18px 0 8px", color: "#e8edf2", fontSize: 15 }}>
+                {t("notes.manageEditors")}
+              </h3>
+              <p style={{ margin: "0 0 12px", color: "#c4ced7", fontSize: 14, lineHeight: 1.5 }}>
+                Add someone by nickname to let them edit this notebook.
+              </p>
+              <AccessRow>
+                <AccessInput
+                  value={inviteNickname}
+                  placeholder="Nickname"
+                  aria-label="Editor nickname"
+                  onChange={(event) => setInviteNickname(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      void handleAddEditor();
+                    }
+                  }}
+                />
+                <Button type="button" disabled={accessBusy} onClick={() => void handleAddEditor()}>
+                  Add
+                </Button>
+              </AccessRow>
+              {accessError ? <ErrorMessage role="alert">{accessError}</ErrorMessage> : null}
+              <AccessList>
+                {editors.length === 0 ? (
+                  <AccessItem>No editors have been added.</AccessItem>
+                ) : (
+                  editors.map((entry) => (
+                    <AccessItem key={entry.uid}>
+                      <span>{entry.nickname}</span>
+                      <DeleteIconButton
+                        type="button"
+                        disabled={accessBusy}
+                        onClick={() => void handleRemoveEditor(entry.uid)}
+                      >
+                        Remove
+                      </DeleteIconButton>
+                    </AccessItem>
+                  ))
+                )}
+              </AccessList>
+            </>
+          }
           onSharedWithChange={setSharedReaders}
           onLinkAccessChange={setLinkAccess}
           onClose={() => setShareDialogOpen(false)}
         />
       )}
+      {isLocalProblemMode ? localProblemEditor.shareDialog : null}
     </>
   );
 }

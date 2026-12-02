@@ -1,10 +1,11 @@
 import { useNavigate, useParams } from "react-router-dom";
 import styled, { keyframes } from "styled-components";
 import { useEffect, useMemo, useState } from "react";
-import { auth, db } from "../firebase";
+import { auth, db, functions } from "../firebase";
 import { arrayUnion, collection, query, where, getDocs, updateDoc } from "firebase/firestore";
 import { openOrCreateDirectMessage } from "../game/direct-message";
 import { updatePassword, reauthenticateWithCredential, EmailAuthProvider } from "firebase/auth";
+import { httpsCallable } from "firebase/functions";
 import SideMenu from "./sidemenu";
 import {
   getAuthUserDocument,
@@ -15,13 +16,14 @@ import { DIFFICULTY_COLORS, displayDifficulty } from "../game/difficulty";
 import {
   BADGE_CATALOG,
   computeRating,
+  DIFFICULTY_POINTS,
+  difficultyPoints,
   difficultyRank,
   earnedBadgeIds,
   ratingColor as colorForRating,
   ratingStatus as statusForRating,
   storedRatingStatusField,
 } from "../game/rating";
-import { inspectRatingIntegrity, reportRatingMismatch } from "../game/mismatch-report";
 import { syncUserProgress } from "../game/user-progress";
 import { RatedNickname } from "./rated-nickname";
 import { AffiliationFields } from "./affiliation-fields";
@@ -29,6 +31,10 @@ import { BuildingIcon, SchoolIcon } from "./profile-icons";
 import AccountDeletionDialog from "./account-deletion-dialog";
 import { useLanguage } from "../language";
 import { usePageTitle } from "../page-title";
+import ReactMarkdown from "./gadtac-markdown";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
+import "katex/dist/katex.min.css";
 import {
   normalizeAffiliationList,
   showEmailPublicly,
@@ -39,6 +45,7 @@ interface UserData {
   id?: string;
   nickname?: string;
   rating?: number;
+  ratingStatus?: string;
   solvedProblems?: number[];
   streak?: number;
   badges?: string[];
@@ -54,6 +61,47 @@ type SolvedProblemSummary = {
   name: string;
   difficulty: string;
 };
+
+type ProfileRatingBreakdown = {
+  sigma1: number;
+  sigma2: number;
+  sigma3: number;
+  solvedCount: number;
+  createdProblemCount: number;
+  contributionCount: number;
+};
+
+type RatingReconciliationResult = {
+  rating: number;
+  ratingStatus: string;
+  badges: string[];
+  createdProblemCount: number;
+  contributionCount: number;
+  solvedCount: number;
+  streak: number;
+};
+
+const RATING_FORMULA_LATEX = String.raw`$$
+\begin{aligned}
+q(d)&=\begin{cases}
+4&d=\mathrm{N}\\
+8&d=\mathrm{Z}\\
+14&d=\mathrm{Q}\\
+18&d=\mathrm{R}\\
+23&d=\mathrm{C}\\
+27&d=\mathrm{H}\\
+30&d=\mathrm{O}\\
+35&d=\mathrm{S}\\
+0&\text{otherwise}
+\end{cases}\\
+J&=\{\text{solved-problem IDs}\},\quad n=|J|,\quad d_j=\text{difficulty of }j,\quad s_j=q(d_j)\\
+s_{(1)}&\ge s_{(2)}\ge\cdots\ge s_{(n)}\\
+\sigma_1&=\sum_{i=1}^{\min(100,n)}s_{(i)}\\
+\sigma_2&=\left\lfloor220\left(1-0.999^n\right)\right\rfloor\\
+\sigma_3&=\left\lfloor100\left(1-0.997^{\max(0,c+0.1v)}\right)\right\rfloor\\
+R&=\sigma_1+\sigma_2+\sigma_3
+\end{aligned}
+$$`;
 
 type SolvedSort = "difficulty-sn" | "difficulty-ns" | "name-az" | "name-za" | "number-asc" | "number-desc";
 
@@ -112,6 +160,20 @@ const problemGloom = (color: string) => keyframes`
   }
   50% {
     box-shadow: 0 0 18px ${color}88, 0 0 0 1px ${color}aa;
+  }
+`;
+
+const RatingFormulaBlock = styled.div`
+  overflow-x: auto;
+  padding: 14px 18px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 16px;
+  background: rgba(3, 10, 22, 0.48);
+  color: #f1f5f9;
+
+  .katex-display {
+    margin: 0;
+    text-align: left;
   }
 `;
 
@@ -188,6 +250,122 @@ const BottomPanel = styled.div`
   }
 `;
 
+const RatingPanel = styled(BottomPanel)`
+  gap: 20px;
+`;
+
+const RatingSectionHeading = styled.div`
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+`;
+
+const RatingDescription = styled.p`
+  color: #cbd5e1;
+  margin: 8px 0 0;
+  line-height: 1.55;
+`;
+
+const RatingSummaryGrid = styled.div`
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+`;
+
+const RatingMetric = styled.div`
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.035);
+
+  span {
+    color: #b6c4d6;
+    font-size: 13px;
+  }
+
+  strong {
+    color: #f8fafc;
+    font-size: 24px;
+  }
+
+  small {
+    color: #9fb0c4;
+    line-height: 1.4;
+  }
+`;
+
+const RatingSubheading = styled.h3`
+  color: #e0f1ff;
+  margin: 0;
+  font-size: 17px;
+`;
+
+const RatingDifficultyLegend = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+`;
+
+const RatingDifficultyChip = styled.span`
+  padding: 7px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.04);
+  color: #dce7f3;
+  font-size: 13px;
+`;
+
+const RatingTableScroll = styled.div`
+  max-height: 380px;
+  overflow: auto;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 14px;
+`;
+
+const RatingProblemTable = styled.table`
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+
+  th,
+  td {
+    padding: 10px 12px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  }
+
+  th {
+    position: sticky;
+    top: 0;
+    background: #101b2c;
+    color: #b6c4d6;
+    font-size: 12px;
+    z-index: 1;
+  }
+
+  td {
+    color: #e2e8f0;
+    font-size: 14px;
+  }
+
+  @media (max-width: 600px) {
+    th,
+    td {
+      padding: 9px 7px;
+      font-size: 12px;
+    }
+  }
+`;
+
+const RatingFeedback = styled.div<{ $error: boolean }>`
+  color: ${({ $error }) => ($error ? "#fca5a5" : "#86efac")};
+  font-size: 14px;
+`;
+
 const ActionButton = styled.button`
   background-color: #4f8bff;
   color: white;
@@ -204,6 +382,12 @@ const ActionButton = styled.button`
     transform: translateY(-1px);
     background-color: #3f75e3;
     box-shadow: 0 16px 34px rgba(79, 139, 255, 0.28);
+  }
+
+  &:disabled {
+    cursor: wait;
+    opacity: 0.6;
+    transform: none;
   }
 `;
 
@@ -371,6 +555,33 @@ const Rating = styled.div<{ color: string }>`
   color: ${(props) => props.color || "white"};
 `;
 
+const RatingWithInfo = styled.div`
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 8px;
+`;
+
+const RatingInfoButton = styled.button`
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  border-radius: 50%;
+  background: transparent;
+  color: #e2e8f0;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  margin-top: 2px;
+
+  &:hover {
+    background: rgba(255, 255, 255, 0.12);
+  }
+`;
+
 const Nickname = styled.div`
   font-size: 34px;
   font-weight: 800;
@@ -469,6 +680,14 @@ const Profile = () => {
   const [rating, setRating] = useState(0); // Default rating
   const [ratingColor, setRatingColor] = useState("white"); // Default color
   const [ratingStatus, setRatingStatus] = useState("Unranked"); // Default status
+  const [ratingBreakdown, setRatingBreakdown] = useState<ProfileRatingBreakdown | null>(null);
+  const [isRatingFormulaOpen, setIsRatingFormulaOpen] = useState(false);
+  const [isRecalculatingRating, setIsRecalculatingRating] = useState(false);
+  const [ratingRecalculationMessage, setRatingRecalculationMessage] = useState<{
+    text: string;
+    error: boolean;
+  } | null>(null);
+  const [ratingReconciliationError, setRatingReconciliationError] = useState(false);
   const [loading, setLoading] = useState(true); // Loading state
   const [error, setError] = useState(""); // Error state
   const [solvedProblems, setSolvedProblems] = useState<SolvedProblemSummary[]>([]);
@@ -559,7 +778,6 @@ const Profile = () => {
           !decodedUID ||
           decodedUID === current.uid ||
           decodedUID.toLowerCase() === (current.email || "").toLowerCase();
-
         let userDoc = viewingOwn
           ? await getAuthUserDocument(current)
           : await loadProfileDoc(emailToSearch);
@@ -584,17 +802,26 @@ const Profile = () => {
         const loaded = rawData as UserData;
         const profileUid = loaded.id || userDoc.id;
         const isOwnProfile = current.uid === userDoc.id || current.uid === profileUid;
-        let progress = null;
-        if (isOwnProfile) {
-          try {
-            progress = await syncUserProgress(profileUid, { force: true });
-          } catch (syncError) {
-            console.error("Error syncing rating and badges:", syncError);
-          }
+        let progress: RatingReconciliationResult | null = null;
+        try {
+          const reconcileRating = httpsCallable<
+            { uid: string },
+            RatingReconciliationResult
+          >(functions, "reconcileUserRating");
+          progress = (await reconcileRating({ uid: profileUid })).data;
+          setRatingReconciliationError(false);
+        } catch (reconciliationError) {
+          console.error("Could not reconcile profile rating:", reconciliationError);
+          setRatingReconciliationError(true);
         }
         const solved = Array.isArray(loaded.solvedProblems)
-          ? loaded.solvedProblems.filter(
-              (item): item is number => typeof item === "number" && Number.isFinite(item)
+          ? Array.from(
+              new Set(
+                loaded.solvedProblems.filter(
+                  (item): item is number =>
+                    typeof item === "number" && Number.isFinite(item)
+                )
+              )
             )
           : [];
         let summaries: SolvedProblemSummary[] = [];
@@ -603,52 +830,40 @@ const Profile = () => {
         } catch (solvedError) {
           console.error("Error fetching solved problems:", solvedError);
         }
-        const createdCount =
-          typeof progress?.createdProblemCount === "number"
-            ? progress.createdProblemCount
-            : typeof loaded.createdProblemCount === "number"
-              ? loaded.createdProblemCount
-              : 0;
-        const contributionCount =
-          typeof progress?.contributionCount === "number"
-            ? progress.contributionCount
-            : typeof loaded.contributionCount === "number"
-              ? loaded.contributionCount
-              : 0;
-        const breakdown = progress ?? computeRating({
-          difficulties: summaries.map((item) => item.difficulty || "0"),
-          solvedCount: solved.length,
-          createdCount,
-          contributionCount,
-        });
-        const streak =
-          typeof progress?.streak === "number"
-            ? progress.streak
-            : typeof loaded.streak === "number"
-              ? loaded.streak
-              : 0;
-        const nextBadges = earnedBadgeIds(solved.length, streak);
-        const mismatch = inspectRatingIntegrity({
-          storedRating: loaded.rating,
-          storedStatus: storedRatingStatusField(rawData as Record<string, unknown>),
-          computedRating: breakdown.rating,
-        });
-        if (mismatch) {
-          void reportRatingMismatch(profileUid, mismatch);
-        }
         const displayRating =
           typeof progress?.rating === "number"
             ? progress.rating
             : typeof loaded.rating === "number" && Number.isFinite(loaded.rating)
               ? Math.floor(loaded.rating)
-              : breakdown.rating;
+              : 0;
+        const displayStatus =
+          progress?.ratingStatus
+            ? progress.ratingStatus
+            : storedRatingStatusField(rawData as Record<string, unknown>) ||
+              statusForRating(displayRating);
+        const streak = typeof loaded.streak === "number" ? loaded.streak : 0;
+        const nextBadges = progress?.badges || earnedBadgeIds(solved.length, streak);
 
         if (cancelled) return;
+        setRatingBreakdown(null);
+        setIsRatingFormulaOpen(false);
+        setRatingRecalculationMessage(null);
         setRating(displayRating);
         setRatingColor(colorForRating(displayRating));
-        setRatingStatus(statusForRating(displayRating));
+        setRatingStatus(displayStatus);
         setBadgeIds(nextBadges);
-        setUserData({ ...loaded, id: profileUid });
+        setUserData({
+          ...loaded,
+          id: profileUid,
+          ...(progress
+            ? {
+                rating: progress.rating,
+                ratingStatus: statusForRating(progress.rating),
+                createdProblemCount: progress.createdProblemCount,
+                contributionCount: progress.contributionCount,
+              }
+            : {}),
+        });
         setSolvedProblems(summaries);
         if (!isOwnProfile) {
           try {
@@ -758,6 +973,103 @@ const Profile = () => {
   const isOwnProfile = Boolean(
     user && (user.uid === viewingUid || user.uid === userData?.id)
   );
+
+  const handleToggleRatingFormula = () => {
+    const shouldOpen = !isRatingFormulaOpen;
+    setIsRatingFormulaOpen(shouldOpen);
+    if (!shouldOpen || ratingBreakdown || !userData) return;
+
+    const breakdown = computeRating({
+      difficulties: solvedProblems.map((problem) => problem.difficulty || "0"),
+      solvedCount: solvedProblems.length,
+      createdCount:
+        typeof userData.createdProblemCount === "number" ? userData.createdProblemCount : 0,
+      contributionCount:
+        typeof userData.contributionCount === "number" ? userData.contributionCount : 0,
+    });
+    setRatingBreakdown({
+      sigma1: breakdown.sigma1,
+      sigma2: breakdown.sigma2,
+      sigma3: breakdown.sigma3,
+      solvedCount: solvedProblems.length,
+      createdProblemCount:
+        typeof userData.createdProblemCount === "number" ? userData.createdProblemCount : 0,
+      contributionCount:
+        typeof userData.contributionCount === "number" ? userData.contributionCount : 0,
+    });
+  };
+
+  const handleRatingRecalculation = async () => {
+    const currentUser = auth.currentUser;
+    if (!currentUser || !isOwnProfile || !userData?.id || currentUser.uid !== userData.id) {
+      return;
+    }
+
+    setIsRecalculatingRating(true);
+    setRatingRecalculationMessage(null);
+    try {
+      const progress = await syncUserProgress(userData.id, { force: true });
+      if (!progress) {
+        throw new Error("No profile data was returned for rating recalculation.");
+      }
+
+      setRatingBreakdown({
+        sigma1: progress.sigma1,
+        sigma2: progress.sigma2,
+        sigma3: progress.sigma3,
+        solvedCount: progress.solvedCount,
+        createdProblemCount: progress.createdProblemCount,
+        contributionCount: progress.contributionCount,
+      });
+      setRating(progress.rating);
+      setRatingColor(colorForRating(progress.rating));
+      setRatingStatus(statusForRating(progress.rating));
+      setBadgeIds(progress.badges);
+      setUserData((current) =>
+        current
+          ? {
+              ...current,
+              rating: progress.rating,
+              ratingStatus: statusForRating(progress.rating),
+              createdProblemCount: progress.createdProblemCount,
+              contributionCount: progress.contributionCount,
+            }
+          : current
+      );
+      setRatingRecalculationMessage({
+        text: t("profile.ratingRecalculated"),
+        error: false,
+      });
+    } catch (recalculationError) {
+      console.error("Could not recalculate profile rating:", recalculationError);
+      setRatingRecalculationMessage({
+        text: t("profile.ratingRecalculateError"),
+        error: true,
+      });
+    } finally {
+      setIsRecalculatingRating(false);
+    }
+  };
+
+  const ratedSolvedProblems = useMemo(() => {
+    const rows = solvedProblems.map((problem, index) => ({
+      ...problem,
+      index,
+      points: difficultyPoints(problem.difficulty),
+    }));
+    const topProblemIndexes = new Set(
+      [...rows]
+        .sort((left, right) => right.points - left.points)
+        .slice(0, 100)
+        .map((problem) => problem.index)
+    );
+    return rows
+      .map(({ index, ...problem }) => ({
+        ...problem,
+        contributesToSigma1: topProblemIndexes.has(index),
+      }))
+      .sort((left, right) => left.number - right.number);
+  }, [solvedProblems]);
 
   if (loading) {
     return <Wrapper>Loading...</Wrapper>;
@@ -882,9 +1194,20 @@ const Profile = () => {
                   "Please log in"
                 )}
               </Nickname>
-              <Rating color={ratingColor}>
-                {rating} · {ratingStatus}
-              </Rating>
+              <RatingWithInfo>
+                <Rating color={ratingColor}>
+                  {rating} · {ratingStatus}
+                </Rating>
+                <RatingInfoButton
+                  type="button"
+                  aria-label={t("profile.ratingFormulaTitle")}
+                  aria-expanded={isRatingFormulaOpen}
+                  aria-controls="profile-rating-formula"
+                  onClick={handleToggleRatingFormula}
+                >
+                  ?
+                </RatingInfoButton>
+              </RatingWithInfo>
             </IdentityRow>
 
             <MetaRow>
@@ -1034,6 +1357,112 @@ const Profile = () => {
             onClose={() => setShowDeleteAccount(false)}
             onDeleted={() => navigate("/login")}
           />
+        )}
+        {ratingReconciliationError && (
+          <RatingFeedback $error role="alert">
+            {t("profile.ratingSyncError")}
+          </RatingFeedback>
+        )}
+
+        {isRatingFormulaOpen && (
+          <RatingPanel id="profile-rating-formula">
+            <RatingSectionHeading>
+              <div>
+                <SolvedSectionTitle>{t("profile.ratingFormulaTitle")}</SolvedSectionTitle>
+                <RatingDescription>{t("profile.ratingFormulaDescription")}</RatingDescription>
+              </div>
+              {isOwnProfile && (
+                <ActionButton
+                  type="button"
+                  onClick={handleRatingRecalculation}
+                  disabled={isRecalculatingRating}
+                  aria-busy={isRecalculatingRating}
+                >
+                  {isRecalculatingRating
+                    ? t("profile.ratingRecalculating")
+                    : t("profile.ratingRecalculate")}
+                </ActionButton>
+              )}
+            </RatingSectionHeading>
+            {ratingRecalculationMessage && (
+              <RatingFeedback
+                $error={ratingRecalculationMessage.error}
+                role={ratingRecalculationMessage.error ? "alert" : "status"}
+              >
+                {ratingRecalculationMessage.text}
+              </RatingFeedback>
+            )}
+            <RatingFormulaBlock>
+              <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
+                {RATING_FORMULA_LATEX}
+              </ReactMarkdown>
+            </RatingFormulaBlock>
+            {ratingBreakdown && (
+              <>
+                <RatingSummaryGrid>
+                  <RatingMetric>
+                    <span>{t("profile.ratingSigma1")}</span>
+                    <strong>{ratingBreakdown.sigma1}</strong>
+                    <small>{t("profile.ratingSigma1Detail")}</small>
+                  </RatingMetric>
+                  <RatingMetric>
+                    <span>{t("profile.ratingSigma2")}</span>
+                    <strong>{ratingBreakdown.sigma2}</strong>
+                    <small>
+                      {t("profile.ratingSigma2Detail")} (n={ratingBreakdown.solvedCount})
+                    </small>
+                  </RatingMetric>
+                  <RatingMetric>
+                    <span>{t("profile.ratingSigma3")}</span>
+                    <strong>{ratingBreakdown.sigma3}</strong>
+                    <small>
+                      {t("profile.ratingSigma3Detail")} (c={ratingBreakdown.createdProblemCount}, v=
+                      {ratingBreakdown.contributionCount})
+                    </small>
+                  </RatingMetric>
+                </RatingSummaryGrid>
+                <RatingSubheading>{t("profile.ratingDifficultyPoints")}</RatingSubheading>
+                <RatingDifficultyLegend>
+                  {Object.entries(DIFFICULTY_POINTS).map(([difficulty, points]) => (
+                    <RatingDifficultyChip key={difficulty}>
+                      {formatDifficultyLabel(difficulty)} · {points}
+                    </RatingDifficultyChip>
+                  ))}
+                </RatingDifficultyLegend>
+                <RatingSubheading>{t("profile.ratingProblemBreakdown")}</RatingSubheading>
+                {ratedSolvedProblems.length === 0 ? (
+                  <div style={{ color: "#cbd5e1" }}>{t("profile.ratingNoSolvedProblems")}</div>
+                ) : (
+                  <RatingTableScroll>
+                    <RatingProblemTable>
+                      <thead>
+                        <tr>
+                          <th>{t("profile.ratingProblem")}</th>
+                          <th>{t("profile.ratingDifficulty")}</th>
+                          <th>{t("profile.ratingPoints")}</th>
+                          <th>σ₁</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {ratedSolvedProblems.map((problem) => (
+                          <tr key={problem.number}>
+                            <td>{problem.name}</td>
+                            <td>{formatDifficultyLabel(problem.difficulty)}</td>
+                            <td>{problem.points}</td>
+                            <td>
+                              {problem.contributesToSigma1
+                                ? t("profile.ratingInSigma1")
+                                : t("profile.ratingOutsideSigma1")}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </RatingProblemTable>
+                  </RatingTableScroll>
+                )}
+              </>
+            )}
+          </RatingPanel>
         )}
 
         <BottomPanel>

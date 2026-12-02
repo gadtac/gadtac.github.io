@@ -20,7 +20,7 @@ import {
 } from "firebase/firestore";
 import { useNavigate } from "react-router-dom";
 import styled from "styled-components";
-import { db } from "../firebase";
+import { auth, db } from "../firebase";
 import { useLanguage } from "../language";
 
 type SearchKind =
@@ -53,23 +53,20 @@ const SearchArea = styled.div<{ $compact: boolean }>`
   position: relative;
   z-index: 2;
   justify-self: center;
-  width: min(100%, 28vw, 440px);
+  width: min(100%, 360px);
   min-width: 130px;
 
   @media (max-width: 700px) {
-    width: min(28vw, 200px);
-    min-width: 130px;
+    width: min(100%, 280px);
   }
 
   ${({ $compact }) =>
     $compact
       ? `
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    transform: translate(-50%, -50%);
+    position: relative;
     width: auto;
     min-width: 0;
+    justify-self: center;
   `
       : ""}
 `;
@@ -286,8 +283,9 @@ function makeSearchCatalog(
   problemDocs: QuerySnapshot<DocumentData>,
   problemSetDocs: QuerySnapshot<DocumentData>,
   courseDocs: QuerySnapshot<DocumentData>,
-  localProblemDocs: QuerySnapshot<DocumentData>,
-  gammaDocs: QuerySnapshot<DocumentData>
+  localProblemDocs: QuerySnapshot<DocumentData>[],
+  gammaDocs: QuerySnapshot<DocumentData>,
+  userId: string | null
 ): SearchCatalog {
   const problems = problemDocs.docs.flatMap((entry) => {
     const data = entry.data();
@@ -341,17 +339,33 @@ function makeSearchCatalog(
     }];
   });
 
-  const localProblems = localProblemDocs.docs.flatMap((entry) => {
+  const uniqueLocalProblemDocs = new Map(
+    localProblemDocs.flatMap((snapshot) =>
+      snapshot.docs.map((entry) => [entry.id, entry] as const)
+    )
+  );
+  const localProblems = Array.from(uniqueLocalProblemDocs.values()).flatMap((entry) => {
     const data = entry.data();
     const title = readString(data.title);
-    if (data.isPublic !== true || !title) return [];
+    const readers = Array.isArray(data.readers) ? data.readers : [];
+    const courseReaders = Array.isArray(data.courseReaders) ? data.courseReaders : [];
+    if (
+      !title ||
+      (data.isPublic !== true &&
+        data.ownerId !== userId &&
+        !readers.includes(userId) &&
+        !courseReaders.includes(userId))
+    ) {
+      return [];
+    }
 
     return [{
       key: `local-problem-${entry.id}`,
       kind: "localProblem" as const,
       title,
+      detail: readString(data.ownerName) || undefined,
       path: `/view-local-problem/${encodeURIComponent(entry.id)}`,
-      searchText: title.toLocaleLowerCase(),
+      searchText: `${title} ${readString(data.ownerName)}`.toLocaleLowerCase(),
     }];
   });
 
@@ -374,18 +388,23 @@ function makeSearchCatalog(
   return { problems, problemSets, courses, localProblems, gammas };
 }
 
-async function loadSearchCatalog(): Promise<SearchCatalog> {
+async function loadSearchCatalog(userId: string | null): Promise<SearchCatalog> {
+  const localProblemQueries = [
+    getDocs(query(collection(db, "localProblems"), where("isPublic", "==", true))),
+  ];
+  if (userId) {
+    localProblemQueries.push(
+      getDocs(query(collection(db, "localProblems"), where("ownerId", "==", userId))),
+      getDocs(query(collection(db, "localProblems"), where("readers", "array-contains", userId))),
+      getDocs(query(collection(db, "localProblems"), where("courseReaders", "array-contains", userId)))
+    );
+  }
   const [problemDocs, problemSetDocs, courseDocs, localProblemDocs, gammaDocs] =
     await Promise.all([
       getDocs(collection(db, "problems")),
       getDocs(query(collection(db, "problemSets"), where("isPublic", "==", true))),
       getDocs(query(collection(db, "courses"), where("isPublic", "==", true))),
-      getDocs(
-        query(
-          collection(db, "localProblems"),
-          where("isPublic", "==", true)
-        )
-      ),
+      Promise.all(localProblemQueries),
       getDocs(collection(db, "gammas")),
     ]);
 
@@ -394,7 +413,8 @@ async function loadSearchCatalog(): Promise<SearchCatalog> {
     problemSetDocs,
     courseDocs,
     localProblemDocs,
-    gammaDocs
+    gammaDocs,
+    userId
   );
 }
 
@@ -466,6 +486,7 @@ export default function GlobalSearch({
   const resultsId = useId();
   const searchInputRef = useRef<HTMLInputElement>(null);
   const catalogCacheRef = useRef<{
+    userId: string | null;
     expiresAt: number;
     promise: Promise<SearchCatalog>;
   } | null>(null);
@@ -500,9 +521,14 @@ export default function GlobalSearch({
     const timer = window.setTimeout(async () => {
       try {
         let cachedCatalog = catalogCacheRef.current;
-        if (!cachedCatalog || cachedCatalog.expiresAt <= Date.now()) {
-          const promise = loadSearchCatalog();
-          cachedCatalog = { expiresAt: Date.now() + 60_000, promise };
+        const userId = auth.currentUser?.uid ?? null;
+        if (
+          !cachedCatalog ||
+          cachedCatalog.userId !== userId ||
+          cachedCatalog.expiresAt <= Date.now()
+        ) {
+          const promise = loadSearchCatalog(userId);
+          cachedCatalog = { userId, expiresAt: Date.now() + 60_000, promise };
           catalogCacheRef.current = cachedCatalog;
           promise.catch(() => {
             if (catalogCacheRef.current?.promise === promise) {

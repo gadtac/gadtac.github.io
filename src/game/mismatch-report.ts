@@ -3,7 +3,7 @@ import { auth, db } from "../firebase";
 import { ratingStatus } from "./rating";
 
 export type RatingMismatch = {
-  storedRating: number;
+  storedRating: number | null;
   computedRating: number;
   storedStatus: string | null;
   expectedStatus: string;
@@ -11,14 +11,14 @@ export type RatingMismatch = {
   tierMismatch: boolean;
 };
 
-function asInt(value: unknown) {
-  return typeof value === "number" && Number.isFinite(value) ? Math.floor(value) : null;
+function asRating(value: unknown) {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
 function asStatus(value: unknown) {
   if (typeof value !== "string") return null;
   const next = value.trim();
-  return next && next !== "Unranked" ? next : null;
+  return next || null;
 }
 
 export function inspectRatingIntegrity(input: {
@@ -27,17 +27,17 @@ export function inspectRatingIntegrity(input: {
   computedRating: number;
 }): RatingMismatch | null {
   const computedRating = Math.max(0, Math.floor(input.computedRating));
-  const storedRating = asInt(input.storedRating);
+  const storedRating = asRating(input.storedRating);
   const storedStatus = asStatus(input.storedStatus);
-  const displayRating = storedRating ?? computedRating;
-  const expectedStatus = ratingStatus(Math.max(0, displayRating));
-  const inflated = storedRating !== null && storedRating > computedRating + 1;
+  const expectedStatus = ratingStatus(computedRating);
+  const ratingMismatch = storedRating === null || storedRating !== computedRating;
+  const inflated = storedRating !== null && storedRating > computedRating;
   const tierMismatch = storedStatus !== null && storedStatus !== expectedStatus;
 
-  if (!inflated && !tierMismatch) return null;
+  if (!ratingMismatch && !tierMismatch) return null;
 
   return {
-    storedRating: displayRating,
+    storedRating,
     computedRating,
     storedStatus,
     expectedStatus,
@@ -53,13 +53,24 @@ export async function reportRatingMismatch(
   const reporterUID = auth.currentUser?.uid;
   if (!reporterUID || !suspectUid) return;
 
-  const reportId = `rating-${suspectUid}-${mismatch.storedRating}-${mismatch.computedRating}`;
+  const reportId =
+    `rating-${suspectUid}-${mismatch.storedRating ?? "missing"}-${mismatch.computedRating}`;
+  const ratingMismatch =
+    mismatch.storedRating === null || mismatch.storedRating !== mismatch.computedRating;
+  const summary = [
+    ratingMismatch
+      ? `Stored rating ${mismatch.storedRating ?? "missing"} does not match computed ${mismatch.computedRating} (${mismatch.expectedStatus}).`
+      : "",
+    mismatch.tierMismatch
+      ? `Stored tier ${mismatch.storedStatus} should be ${mismatch.expectedStatus}.`
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
   try {
     await setDoc(doc(db, "mismatchReports", reportId), {
       kind: "rating-tier",
-      summary: mismatch.tierMismatch
-        ? `Rating ${mismatch.storedRating} should be ${mismatch.expectedStatus}, stored tier was ${mismatch.storedStatus}.`
-        : `Stored rating ${mismatch.storedRating} (${mismatch.expectedStatus}) does not match computed ${mismatch.computedRating} (${storedTierLabel(mismatch.computedRating)}).`,
+      summary,
       suspectUid,
       storedRating: mismatch.storedRating,
       computedRating: mismatch.computedRating,
@@ -73,8 +84,4 @@ export async function reportRatingMismatch(
   } catch (error) {
     console.error("Could not report rating mismatch.", error);
   }
-}
-
-function storedTierLabel(rating: number) {
-  return ratingStatus(Math.max(0, rating));
 }

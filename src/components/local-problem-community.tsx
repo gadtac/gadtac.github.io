@@ -45,6 +45,17 @@ const Intro = styled.p`
   line-height: 1.5;
 `;
 
+const SearchInput = styled.input`
+  width: min(100%, 420px);
+  margin-bottom: 18px;
+  padding: 10px 12px;
+  color: #fff;
+  background: #101316;
+  border: 1px solid #454f59;
+  border-radius: 7px;
+  font: inherit;
+`;
+
 const ProblemList = styled.div`
   display: grid;
   gap: 12px;
@@ -138,6 +149,7 @@ export default function LocalProblemCommunity() {
   const [problems, setProblems] = useState<PublicLocalProblem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [search, setSearch] = useState("");
   usePageTitle(t("localProblemCommunity.title"));
 
   useEffect(() => {
@@ -199,21 +211,37 @@ export default function LocalProblemCommunity() {
     };
   }, [t]);
 
+  const searchText = search.trim().toLocaleLowerCase();
+  const filteredProblems = problems.filter((problem) =>
+    `${problem.title} ${problem.ownerName} ${problem.difficulty} ${problem.tags.join(" ")}`
+      .toLocaleLowerCase()
+      .includes(searchText)
+  );
+
   return (
     <>
       <SideMenu />
       <Page>
         <Heading>{t("localProblemCommunity.title")}</Heading>
         <Intro>{t("localProblemCommunity.intro")}</Intro>
+        <SearchInput
+          type="search"
+          aria-label={t("localProblemCommunity.search")}
+          placeholder={t("localProblemCommunity.search")}
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+        />
         {error ? (
           <ErrorMessage>{error}</ErrorMessage>
         ) : loading ? (
           <Message>{t("common.loading")}</Message>
-        ) : problems.length === 0 ? (
-          <Message>{t("localProblemCommunity.empty")}</Message>
+        ) : filteredProblems.length === 0 ? (
+          <Message>
+            {searchText ? t("search.noResults") : t("localProblemCommunity.empty")}
+          </Message>
         ) : (
           <ProblemList>
-            {problems.map((problem) => (
+            {filteredProblems.map((problem) => (
               <ProblemCard key={problem.id}>
                 <ProblemInfo>
                   <ProblemTitle to={`/view-local-problem/${encodeURIComponent(problem.id)}`}>

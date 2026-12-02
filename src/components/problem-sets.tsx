@@ -149,6 +149,7 @@ const EmptyState = styled.p`
 
 const FeedHeader = styled.div`
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
@@ -662,8 +663,10 @@ export default function ProblemSets() {
   const [createModalOpen, setCreateModalOpen] = useState(searchParams.get("create") === "true");
   const [mySetsModalOpen, setMySetsModalOpen] = useState(false);
   const [sortMode, setSortMode] = useState<"recent" | "popular">("recent");
+  const [communitySearch, setCommunitySearch] = useState("");
   const [setName, setSetName] = useState("");
   const [gadtacSearch, setGadtacSearch] = useState("");
+  const [localProblemSearch, setLocalProblemSearch] = useState("");
   const [localProblemLink, setLocalProblemLink] = useState("");
   const [addingSharedProblem, setAddingSharedProblem] = useState(false);
   const [selectedProblems, setSelectedProblems] = useState<ProblemSetProblem[]>([]);
@@ -690,13 +693,28 @@ export default function ProblemSets() {
       setLoading(true);
       setError("");
       try {
-        const [publicSetsSnapshot, ownedSetsSnapshot, sharedSetsSnapshot, gadtacSnapshot, localSnapshot, linkedSetSnapshot] =
+        const [publicSetsSnapshot, ownedSetsSnapshot, sharedSetsSnapshot, gadtacSnapshot, localSnapshots, linkedSetSnapshot] =
           await Promise.all([
           getDocs(query(collection(db, "problemSets"), where("isPublic", "==", true))),
           getDocs(query(collection(db, "problemSets"), where("ownerUID", "==", user.uid))),
           getDocs(query(collection(db, "problemSets"), where("sharedWith", "array-contains", user.uid))),
           getDocs(collection(db, "problems")),
-          getDocs(query(collection(db, "localProblems"), where("ownerId", "==", user.uid))),
+          Promise.all([
+            getDocs(query(collection(db, "localProblems"), where("ownerId", "==", user.uid))),
+            getDocs(query(collection(db, "localProblems"), where("isPublic", "==", true))),
+            getDocs(
+              query(collection(db, "localProblems"), where("allowUseInProblemSets", "==", true))
+            ),
+            getDocs(
+              query(collection(db, "localProblems"), where("readers", "array-contains", user.uid))
+            ),
+            getDocs(
+              query(
+                collection(db, "localProblems"),
+                where("courseReaders", "array-contains", user.uid)
+              )
+            ),
+          ]),
           searchParams.get("open")
             ? getDoc(doc(db, "problemSets", searchParams.get("open")!))
             : Promise.resolve(null),
@@ -802,9 +820,19 @@ export default function ProblemSets() {
           }];
         }).sort((left, right) => (left.number ?? 0) - (right.number ?? 0));
 
-        const local = localSnapshot.docs.flatMap((problemDoc) => {
+        const localProblemDocs = new Map(
+          localSnapshots.flatMap((snapshot) =>
+            snapshot.docs.map((problemDoc) => [problemDoc.id, problemDoc] as const)
+          )
+        );
+        const local = Array.from(localProblemDocs.values()).flatMap((problemDoc) => {
           const data = problemDoc.data();
-          if (typeof data.title !== "string") return [];
+          if (
+            typeof data.title !== "string" ||
+            (data.ownerId !== user.uid && data.allowUseInProblemSets !== true)
+          ) {
+            return [];
+          }
           return [{
             source: "local" as const,
             id: problemDoc.id,
@@ -1071,14 +1099,21 @@ export default function ProblemSets() {
 
   const activeSet = problemSets.find((set) => set.id === activeSetId);
   const myProblemSets = problemSets.filter((set) => set.ownerUID === user?.uid);
+  const communitySearchText = communitySearch.trim().toLocaleLowerCase();
+  const matchesCommunitySearch = (set: ProblemSet) =>
+    !communitySearchText ||
+    `${set.name} ${set.ownerName} ${set.problems.map((problem) => problem.title).join(" ")}`
+      .toLocaleLowerCase()
+      .includes(communitySearchText);
   const sharedProblemSets = problemSets.filter(
     (set) =>
       !set.isPublic &&
       set.ownerUID !== user?.uid &&
-      set.sharedWith?.includes(user?.uid ?? "")
+      set.sharedWith?.includes(user?.uid ?? "") &&
+      matchesCommunitySearch(set)
   );
   const publicProblemSets = problemSets
-    .filter((set) => set.isPublic)
+    .filter((set) => set.isPublic && matchesCommunitySearch(set))
     .sort((left, right) => sortMode === "recent"
       ? right.createdAt - left.createdAt
       : (right.upvotes - right.downvotes) - (left.upvotes - left.downvotes)
@@ -1086,6 +1121,7 @@ export default function ProblemSets() {
     );
   const selectedMySet = myProblemSets.find((set) => set.id === activeSetId);
   const matchingGadtacProblems = searchCatalog(gadtacProblems, gadtacSearch);
+  const matchingLocalProblems = searchCatalog(localProblems, localProblemSearch);
 
   const renderSetProblems = (set: ProblemSet) => (
     <>
@@ -1167,6 +1203,14 @@ export default function ProblemSets() {
           <>
             <FeedHeader>
               <FeedTitle>{t("problemSets.community")}</FeedTitle>
+              <TextInput
+                type="search"
+                aria-label={t("problemSets.searchSets")}
+                placeholder={t("problemSets.searchSets")}
+                value={communitySearch}
+                onChange={(event) => setCommunitySearch(event.target.value)}
+                style={{ width: "min(100%, 320px)" }}
+              />
               <SortControls aria-label="Sort problem sets">
                 <SortButton
                   type="button"
@@ -1189,7 +1233,9 @@ export default function ProblemSets() {
 
             {publicProblemSets.length === 0 ? (
               <TableWrap>
-                <EmptyState>{t("problemSets.nonePublic")}</EmptyState>
+                <EmptyState>
+                  {communitySearchText ? t("search.noResults") : t("problemSets.nonePublic")}
+                </EmptyState>
               </TableWrap>
             ) : (
               <PublicSetList>
@@ -1456,8 +1502,15 @@ export default function ProblemSets() {
 
               <CatalogSection>
                 <CatalogHeading>{t("problemSets.local")}</CatalogHeading>
+                <TextInput
+                  type="search"
+                  aria-label={t("problemSets.searchLocal")}
+                  placeholder={t("problemSets.searchLocal")}
+                  value={localProblemSearch}
+                  onChange={(event) => setLocalProblemSearch(event.target.value)}
+                />
                 <CatalogResults>
-                  {localProblems.map((problem) => {
+                  {matchingLocalProblems.map((problem) => {
                     const selected = selectedProblems.some(
                       (item) => item.source === problem.source && item.id === problem.id
                     );
@@ -1474,7 +1527,7 @@ export default function ProblemSets() {
                       </CatalogProblemButton>
                     );
                   })}
-                  {localProblems.length === 0 && (
+                  {matchingLocalProblems.length === 0 && (
                     <SelectionHint>{t("problemSets.noLocal")}</SelectionHint>
                   )}
                 </CatalogResults>
