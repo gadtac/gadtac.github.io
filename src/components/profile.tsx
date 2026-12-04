@@ -1,11 +1,10 @@
 import { useNavigate, useParams } from "react-router-dom";
 import styled, { keyframes } from "styled-components";
 import { useEffect, useMemo, useState } from "react";
-import { auth, db, functions } from "../firebase";
+import { auth, db } from "../firebase";
 import { arrayUnion, collection, query, where, getDocs, updateDoc } from "firebase/firestore";
 import { openOrCreateDirectMessage } from "../game/direct-message";
 import { updatePassword, reauthenticateWithCredential, EmailAuthProvider } from "firebase/auth";
-import { httpsCallable } from "firebase/functions";
 import SideMenu from "./sidemenu";
 import {
   getAuthUserDocument,
@@ -24,7 +23,7 @@ import {
   ratingStatus as statusForRating,
   storedRatingStatusField,
 } from "../game/rating";
-import { syncUserProgress } from "../game/user-progress";
+import { calculateUserProgress } from "../game/user-progress";
 import { RatedNickname } from "./rated-nickname";
 import { AffiliationFields } from "./affiliation-fields";
 import { BuildingIcon, SchoolIcon } from "./profile-icons";
@@ -71,16 +70,6 @@ type ProfileRatingBreakdown = {
   contributionCount: number;
 };
 
-type RatingReconciliationResult = {
-  rating: number;
-  ratingStatus: string;
-  badges: string[];
-  createdProblemCount: number;
-  contributionCount: number;
-  solvedCount: number;
-  streak: number;
-};
-
 const RATING_FORMULA_LATEX = String.raw`$$
 \begin{aligned}
 q(d)&=\begin{cases}
@@ -105,7 +94,10 @@ $$`;
 
 type SolvedSort = "difficulty-sn" | "difficulty-ns" | "name-az" | "name-za" | "number-asc" | "number-desc";
 
-async function fetchSolvedProblemNames(numbers: number[]) {
+async function fetchSolvedProblemNames(
+  numbers: number[],
+  options: { strict?: boolean } = {}
+) {
   if (numbers.length === 0) return [] as SolvedProblemSummary[];
 
   try {
@@ -136,6 +128,7 @@ async function fetchSolvedProblemNames(numbers: number[]) {
     return summaries;
   } catch (err) {
     console.error("Error fetching solved problems:", err);
+    if (options.strict) throw err;
     return [];
   }
 }
@@ -687,7 +680,7 @@ const Profile = () => {
     text: string;
     error: boolean;
   } | null>(null);
-  const [ratingReconciliationError, setRatingReconciliationError] = useState(false);
+  const [ratingCalculationError, setRatingCalculationError] = useState(false);
   const [loading, setLoading] = useState(true); // Loading state
   const [error, setError] = useState(""); // Error state
   const [solvedProblems, setSolvedProblems] = useState<SolvedProblemSummary[]>([]);
@@ -802,18 +795,6 @@ const Profile = () => {
         const loaded = rawData as UserData;
         const profileUid = loaded.id || userDoc.id;
         const isOwnProfile = current.uid === userDoc.id || current.uid === profileUid;
-        let progress: RatingReconciliationResult | null = null;
-        try {
-          const reconcileRating = httpsCallable<
-            { uid: string },
-            RatingReconciliationResult
-          >(functions, "reconcileUserRating");
-          progress = (await reconcileRating({ uid: profileUid })).data;
-          setRatingReconciliationError(false);
-        } catch (reconciliationError) {
-          console.error("Could not reconcile profile rating:", reconciliationError);
-          setRatingReconciliationError(true);
-        }
         const solved = Array.isArray(loaded.solvedProblems)
           ? Array.from(
               new Set(
@@ -825,20 +806,24 @@ const Profile = () => {
             )
           : [];
         let summaries: SolvedProblemSummary[] = [];
+        let progress: Awaited<ReturnType<typeof calculateUserProgress>> | null = null;
         try {
-          summaries = await fetchSolvedProblemNames(solved);
-        } catch (solvedError) {
-          console.error("Error fetching solved problems:", solvedError);
+          summaries = await fetchSolvedProblemNames(solved, { strict: true });
+          progress = await calculateUserProgress(profileUid, loaded, {
+            difficultiesByNumber: new Map(
+              summaries.map((summary) => [summary.number, summary.difficulty])
+            ),
+          });
+        } catch (calculationError) {
+          console.error("Could not calculate profile rating:", calculationError);
         }
-        const displayRating =
-          typeof progress?.rating === "number"
-            ? progress.rating
-            : typeof loaded.rating === "number" && Number.isFinite(loaded.rating)
-              ? Math.floor(loaded.rating)
-              : 0;
+        const displayRating = progress?.rating ??
+          (typeof loaded.rating === "number" && Number.isFinite(loaded.rating)
+            ? Math.floor(loaded.rating)
+            : 0);
         const displayStatus =
-          progress?.ratingStatus
-            ? progress.ratingStatus
+          progress
+            ? statusForRating(progress.rating)
             : storedRatingStatusField(rawData as Record<string, unknown>) ||
               statusForRating(displayRating);
         const streak = typeof loaded.streak === "number" ? loaded.streak : 0;
@@ -848,6 +833,7 @@ const Profile = () => {
         setRatingBreakdown(null);
         setIsRatingFormulaOpen(false);
         setRatingRecalculationMessage(null);
+        setRatingCalculationError(!progress);
         setRating(displayRating);
         setRatingColor(colorForRating(displayRating));
         setRatingStatus(displayStatus);
@@ -1008,10 +994,12 @@ const Profile = () => {
     setIsRecalculatingRating(true);
     setRatingRecalculationMessage(null);
     try {
-      const progress = await syncUserProgress(userData.id, { force: true });
-      if (!progress) {
-        throw new Error("No profile data was returned for rating recalculation.");
-      }
+      const progress = await calculateUserProgress(userData.id, userData, {
+        difficultiesByNumber: new Map(
+          solvedProblems.map((problem) => [problem.number, problem.difficulty])
+        ),
+        force: true,
+      });
 
       setRatingBreakdown({
         sigma1: progress.sigma1,
@@ -1025,6 +1013,7 @@ const Profile = () => {
       setRatingColor(colorForRating(progress.rating));
       setRatingStatus(statusForRating(progress.rating));
       setBadgeIds(progress.badges);
+      setRatingCalculationError(false);
       setUserData((current) =>
         current
           ? {
@@ -1042,6 +1031,7 @@ const Profile = () => {
       });
     } catch (recalculationError) {
       console.error("Could not recalculate profile rating:", recalculationError);
+      setRatingCalculationError(true);
       setRatingRecalculationMessage({
         text: t("profile.ratingRecalculateError"),
         error: true,
@@ -1358,9 +1348,9 @@ const Profile = () => {
             onDeleted={() => navigate("/login")}
           />
         )}
-        {ratingReconciliationError && (
+        {ratingCalculationError && (
           <RatingFeedback $error role="alert">
-            {t("profile.ratingSyncError")}
+            {t("profile.ratingCalculationError")}
           </RatingFeedback>
         )}
 

@@ -131,6 +131,11 @@ async function anonymizeGammaTree(uid: string) {
 }
 
 async function clientSidePurge(uid: string) {
+  await deleteDoc(doc(db, "portfolioSettings", uid));
+  await deleteMatching(
+    (await getDocs(collection(db, "users", uid, "savedUtterances"))).docs
+  );
+
   const problems = await getDocs(
     query(collection(db, "problems"), where("creatorUID", "==", uid))
   );

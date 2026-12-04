@@ -29,6 +29,7 @@ import { appendProblemLink } from "../game/attachable-problems";
 import { markDocumentsRead, parseReadBy, readerCount } from "../game/read-receipts";
 import { MessageReadCount, ReadReceiptPrompt, useReadReceiptPreference } from "./read-receipt-prompt";
 import { useLanguage } from "../language";
+import { saveUtterance } from "../game/saved-utterances";
 
 type Post = {
   id: string;
@@ -411,6 +412,27 @@ export default function GammaChat() {
     setCommentText("");
   };
 
+  const saveChatUtterance = async (
+    sourceId: string,
+    author: string,
+    content: string
+  ) => {
+    if (!user || !gammaId || !chatId) return;
+    try {
+      await saveUtterance(user.uid, {
+        source: "gamma-chat",
+        sourceId: `${gammaId}/${chatId}/${sourceId}`,
+        sourceTitle: `${gammaName} / ${chatName}`,
+        author,
+        content,
+      });
+      alert(t("chat.utteranceSaved"));
+    } catch (saveError) {
+      console.error("Could not save Gamma chat message:", saveError);
+      alert(t("chat.saveUtteranceError"));
+    }
+  };
+
   return (
     <>
       <ReadReceiptPrompt open={promptOpen} onChoose={chooseReadReceipts} />
@@ -458,6 +480,20 @@ export default function GammaChat() {
                     >
                       💬 <SciCount value={comments[post.id]?.length || 0} />
                     </Ghost>
+                    {user && (
+                      <Ghost
+                        type="button"
+                        onClick={() =>
+                          void saveChatUtterance(
+                            `post/${post.id}`,
+                            post.authorNickname,
+                            post.context
+                          )
+                        }
+                      >
+                        {t("chat.saveUtterance")}
+                      </Ghost>
+                    )}
                   </Row>
                   {openId === post.id && (
                     <>
@@ -472,6 +508,20 @@ export default function GammaChat() {
                           </Meta>
                           <ChatMessageBody content={comment.text} />
                           <AttachmentList attachments={comment.attachments} />
+                          {user && (
+                            <Ghost
+                              type="button"
+                              onClick={() =>
+                                void saveChatUtterance(
+                                  `comment/${post.id}/${comment.id}`,
+                                  comment.authorNickname,
+                                  comment.text
+                                )
+                              }
+                            >
+                              {t("chat.saveUtterance")}
+                            </Ghost>
+                          )}
                         </Comment>
                       ))}
                       <ReplyForm onSubmit={(event) => addComment(event, post.id)}>

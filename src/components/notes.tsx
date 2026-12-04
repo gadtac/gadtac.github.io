@@ -67,8 +67,22 @@ import { addDeletedWork, type DeletedNotebookPayload } from "../game/deleted-wor
 import RestoreDeletedWork from "./restore-deleted-work";
 import { DROPDOWN_CLOSE_DELAY_MS } from "../game/dropdown";
 import ResourceShareDialog from "./resource-share-dialog";
+import AttachProjectWidget, { type AttachableProject } from "./attach-project-widget";
 import { useLanguage } from "../language";
 import { useLocalProblemEditor } from "./local-problem-editor";
+import { exportProject, type ProjectExportFormat } from "../game/project-export";
+import {
+  parseSpreadsheetGrid,
+  serializeSpreadsheetGrid,
+} from "../game/spreadsheet-grid";
+import {
+  emptyPortfolioOrganization,
+  loadPortfolioOrganization,
+  portfolioWorkKey,
+  savePortfolioOrganization,
+  type PortfolioFolder,
+  type PortfolioOrganization,
+} from "../game/portfolio-folders";
 
 type Notebook = {
   id: string;
@@ -77,7 +91,7 @@ type Notebook = {
   kind?: PortfolioKind;
   pages?: string[];
   items?: ListItem[];
-  grid?: string[][];
+  grid?: string | string[][];
   owner?: string;
   authors?: string[];
   readers?: string[];
@@ -87,7 +101,37 @@ type Notebook = {
 type LocalProblemPortfolioEntry = {
   id: string;
   title: string;
+  linkAccess?: boolean;
 };
+
+type PortfolioEntry = {
+  id: string;
+  title: string;
+  kind: "notebook" | "localProblem";
+};
+
+const PORTFOLIO_SAVE_MESSAGE_KEYS = {
+  notebook: {
+    error: "notes.saveErrorNotebook",
+    success: "notes.saveSuccessNotebook",
+    saveAs: "notes.saveAsNotebook",
+  },
+  list: {
+    error: "notes.saveErrorList",
+    success: "notes.saveSuccessList",
+    saveAs: "notes.saveAsList",
+  },
+  spreadsheet: {
+    error: "notes.saveErrorSpreadsheet",
+    success: "notes.saveSuccessSpreadsheet",
+    saveAs: "notes.saveAsSpreadsheet",
+  },
+  localProblem: {
+    error: "notes.saveErrorLocalProblem",
+    success: "notes.saveSuccessLocalProblem",
+    saveAs: "notes.saveAsLocalProblem",
+  },
+} as const;
 
 const lastEditorWorkKey = (uid: string) => `gadtac-last-editor-work:${uid}`;
 
@@ -288,6 +332,46 @@ const KindBadge = styled.span<{ $color: string }>`
   font-weight: 700;
 `;
 
+const PortfolioControls = styled.div`
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+`;
+
+const PortfolioInput = styled.input`
+  min-width: 180px;
+  padding: 8px 10px;
+  border: 1px solid #3a4a59;
+  border-radius: 8px;
+  background: #141414;
+  color: #fff;
+  font: inherit;
+`;
+
+const PortfolioSelect = styled.select`
+  max-width: 220px;
+  padding: 7px 9px;
+  border: 1px solid #3a4a59;
+  border-radius: 8px;
+  background: #141414;
+  color: #fff;
+  font: inherit;
+  font-size: 13px;
+`;
+
+const PortfolioFolderHeading = styled.li`
+  padding: 9px 14px;
+  border-bottom: 1px solid #394a59;
+  color: #a9c5df;
+  font-size: 15px;
+  font-weight: 700;
+`;
+
+const PortfolioWorkRow = styled(ProjectListItem)`
+  gap: 10px;
+`;
+
 function serializeList(items: ListItem[]) {
   return items.map((item) => `${item.checked ? "[x] " : ""}${item.text}`).join("\n");
 }
@@ -352,6 +436,17 @@ export default function Notes() {
   const [currentProjectId, setCurrentProjectId] = useState<string | null>(null);
   const [notebooks, setNotebooks] = useState<Notebook[]>([]);
   const [localProblems, setLocalProblems] = useState<LocalProblemPortfolioEntry[]>([]);
+  const [portfolioOrganization, setPortfolioOrganization] = useState<PortfolioOrganization>(
+    () => emptyPortfolioOrganization()
+  );
+  const portfolioOrganizationRef = useRef(portfolioOrganization);
+  const [portfolioOrganizationReady, setPortfolioOrganizationReady] = useState(false);
+  const [portfolioOrganizationSaving, setPortfolioOrganizationSaving] = useState(false);
+  const [portfolioOrganizationError, setPortfolioOrganizationError] = useState<string | null>(
+    null
+  );
+  const [newPortfolioFolderName, setNewPortfolioFolderName] = useState("");
+  const [portfolioFolderFilter, setPortfolioFolderFilter] = useState("all");
   const [showList, setShowList] = useState(false);
   const [showCreateMenu, setShowCreateMenu] = useState(false);
   const createMenuTimer = useRef<number | null>(null);
@@ -585,8 +680,21 @@ export default function Notes() {
   }, [projectId, user, editToken, pageParam]);
 
   useEffect(() => {
+    let active = true;
+    const emptyOrganization = emptyPortfolioOrganization();
+    portfolioOrganizationRef.current = emptyOrganization;
+    setPortfolioOrganization(emptyOrganization);
+    setPortfolioOrganizationReady(false);
+    setPortfolioOrganizationError(null);
+    if (!user) {
+      setNotebooks([]);
+      setLocalProblems([]);
+      return () => {
+        active = false;
+      };
+    }
+
     const fetchUserNotebooks = async () => {
-      if (!user) return;
       try {
         const notebooksRef = collection(db, "notebooks");
         const [owned, authored, shared, ownedLocalProblems] = await Promise.all([
@@ -600,6 +708,7 @@ export default function Notes() {
             )
           ),
         ]);
+        if (!active) return;
         const byId = new Map<string, Notebook>();
         [...owned.docs, ...authored.docs, ...shared.docs].forEach((docSnap) => {
           byId.set(docSnap.id, { id: docSnap.id, ...docSnap.data() });
@@ -612,15 +721,112 @@ export default function Notes() {
               typeof problem.data().title === "string" && problem.data().title.trim()
                 ? problem.data().title
                 : problem.id,
+            linkAccess: problem.data().linkAccess === true,
           }))
         );
       } catch (err) {
-        setError("Error fetching your portfolio: " + (err instanceof Error ? err.message : String(err)));
+        if (active) {
+          setError("Error fetching your portfolio: " + (err instanceof Error ? err.message : String(err)));
+        }
+      }
+
+      try {
+        const organization = await loadPortfolioOrganization(user.uid);
+        if (!active) return;
+        portfolioOrganizationRef.current = organization;
+        setPortfolioOrganization(organization);
+        setPortfolioOrganizationReady(true);
+      } catch (organizationError) {
+        console.error("Could not load portfolio folders:", organizationError);
+        if (active) setPortfolioOrganizationError(t("portfolio.loadError"));
       }
     };
 
     void fetchUserNotebooks();
-  }, [user]);
+    return () => {
+      active = false;
+    };
+  }, [user, t]);
+
+  const persistPortfolioOrganization = async (next: PortfolioOrganization) => {
+    if (!user || !portfolioOrganizationReady || portfolioOrganizationSaving) return false;
+    const uid = user.uid;
+    const previous = portfolioOrganizationRef.current;
+    portfolioOrganizationRef.current = next;
+    setPortfolioOrganization(next);
+    setPortfolioOrganizationSaving(true);
+    setPortfolioOrganizationError(null);
+    try {
+      await savePortfolioOrganization(uid, next);
+      return true;
+    } catch (saveError) {
+      console.error("Could not save portfolio folders:", saveError);
+      if (user.uid === uid && portfolioOrganizationRef.current === next) {
+        portfolioOrganizationRef.current = previous;
+        setPortfolioOrganization(previous);
+      }
+      setPortfolioOrganizationError(t("portfolio.saveError"));
+      return false;
+    } finally {
+      setPortfolioOrganizationSaving(false);
+    }
+  };
+
+  const createPortfolioFolder = async () => {
+    const name = newPortfolioFolderName.trim().slice(0, 40);
+    if (!name) {
+      setPortfolioOrganizationError(t("portfolio.folderNameRequired"));
+      return;
+    }
+    if (
+      portfolioOrganization.folders.some(
+        (folder) => folder.name.toLocaleLowerCase() === name.toLocaleLowerCase()
+      )
+    ) {
+      setPortfolioOrganizationError(t("portfolio.folderExists"));
+      return;
+    }
+
+    const folder: PortfolioFolder = {
+      id: doc(collection(db, "portfolioSettings")).id,
+      name,
+    };
+    const current = portfolioOrganizationRef.current;
+    const saved = await persistPortfolioOrganization({
+      ...current,
+      folders: [...current.folders, folder],
+    });
+    if (saved) {
+      setNewPortfolioFolderName("");
+    }
+  };
+
+  const deletePortfolioFolder = async (folderId: string) => {
+    if (!window.confirm(t("portfolio.deleteFolderConfirm"))) return;
+    const current = portfolioOrganizationRef.current;
+    const assignments = Object.fromEntries(
+      Object.entries(current.assignments).filter(([, assignedFolderId]) => (
+        assignedFolderId !== folderId
+      ))
+    );
+    const saved = await persistPortfolioOrganization({
+      folders: current.folders.filter((folder) => folder.id !== folderId),
+      assignments,
+    });
+    if (saved) setPortfolioFolderFilter("all");
+  };
+
+  const assignPortfolioWork = async (
+    entry: PortfolioEntry,
+    folderId: string
+  ) => {
+    const current = portfolioOrganizationRef.current;
+    const key = portfolioWorkKey(entry.kind, entry.id);
+    const assignments = { ...current.assignments };
+    if (folderId) assignments[key] = folderId;
+    else delete assignments[key];
+    await persistPortfolioOrganization({ ...current, assignments });
+  };
 
   useEffect(() => {
     if (!user) return;
@@ -888,11 +1094,8 @@ export default function Notes() {
       return;
     }
     if (nextKind === "spreadsheet") {
-      const raw = Array.isArray(notebook.grid) ? notebook.grid : emptyGrid();
-      const nextGrid =
-        raw.map((row) =>
-          Array.isArray(row) ? row.map((cell) => (typeof cell === "string" ? cell : "")) : []
-        );
+      const parsedGrid = parseSpreadsheetGrid(notebook.grid);
+      const nextGrid = parsedGrid.length > 0 ? parsedGrid : emptyGrid();
       setGrid(nextGrid);
       setPages([""]);
       setPageIndex(0);
@@ -1027,7 +1230,7 @@ export default function Notes() {
     if (kind === "spreadsheet") {
       return {
         kind,
-        grid,
+        grid: serializeSpreadsheetGrid(grid),
         pages: [],
         items: [],
         context: serializeGrid(grid),
@@ -1068,16 +1271,31 @@ export default function Notes() {
           ...payload,
           updatedAt: new Date().toISOString(),
         });
+        setNotebooks((current) =>
+          current.map((notebook) =>
+            notebook.id === currentProjectId
+              ? { ...notebook, title, ...payload }
+              : notebook
+          )
+        );
         writeLastEditorWork(user.uid, notebookEditorPath(currentProjectId, editToken, pageIndex));
       } else {
         const newNotebookRef = doc(collection(db, "notebooks"));
-        await setDoc(newNotebookRef, {
+        const savedNotebook: Notebook = {
+          id: newNotebookRef.id,
           title,
           ...payload,
           authors: [user.uid],
           owner: user.uid,
+        };
+        await setDoc(newNotebookRef, {
+          ...savedNotebook,
           timestamp: new Date().toISOString(),
         });
+        setNotebooks((current) => [
+          savedNotebook,
+          ...current.filter((notebook) => notebook.id !== savedNotebook.id),
+        ]);
         setCurrentProjectId(newNotebookRef.id);
         setIsOwner(true);
         writeLastEditorWork(user.uid, notebookEditorPath(newNotebookRef.id, null, pageIndex));
@@ -1087,7 +1305,11 @@ export default function Notes() {
       if (user) clearNotesDraft(user.uid);
       return true;
     } catch (err) {
-      setError("Error saving notebook: " + (err instanceof Error ? err.message : String(err)));
+      setError(
+        t(PORTFOLIO_SAVE_MESSAGE_KEYS[kind].error, {
+          message: err instanceof Error ? err.message : String(err),
+        })
+      );
       return false;
     } finally {
       setSaving(false);
@@ -1114,13 +1336,21 @@ export default function Notes() {
       const payload = payloadForSave();
       if (kind === "notebook") setPages(payload.pages);
       const newNotebookRef = doc(collection(db, "notebooks"));
-      await setDoc(newNotebookRef, {
+      const savedNotebook: Notebook = {
+        id: newNotebookRef.id,
         title,
         ...payload,
         authors: [user.uid],
         owner: user.uid,
+      };
+      await setDoc(newNotebookRef, {
+        ...savedNotebook,
         timestamp: new Date().toISOString(),
       });
+      setNotebooks((current) => [
+        savedNotebook,
+        ...current.filter((notebook) => notebook.id !== savedNotebook.id),
+      ]);
       setCurrentProjectId(newNotebookRef.id);
       setIsOwner(true);
       setReadonly(false);
@@ -1130,7 +1360,11 @@ export default function Notes() {
       clearNotesDraft(user.uid);
       return true;
     } catch (err) {
-      setError("Error saving notebook: " + (err instanceof Error ? err.message : String(err)));
+      setError(
+        t(PORTFOLIO_SAVE_MESSAGE_KEYS[kind].error, {
+          message: err instanceof Error ? err.message : String(err),
+        })
+      );
       return false;
     } finally {
       setSaving(false);
@@ -1142,7 +1376,10 @@ export default function Notes() {
     kind: asPortfolioKind(notebook.kind),
     pages: Array.isArray(notebook.pages) ? notebook.pages : [],
     items: Array.isArray(notebook.items) ? notebook.items : [],
-    grid: Array.isArray(notebook.grid) ? notebook.grid : emptyGrid(),
+    grid:
+      asPortfolioKind(notebook.kind) === "spreadsheet"
+        ? serializeSpreadsheetGrid(parseSpreadsheetGrid(notebook.grid))
+        : "",
     context: notebook.context || "",
     authors: Array.isArray(notebook.authors) ? notebook.authors : user ? [user.uid] : [],
     owner: notebook.owner || user?.uid || "",
@@ -1168,7 +1405,7 @@ export default function Notes() {
                 kind,
                 pages: kind === "notebook" ? flushNotebookPages() : pages,
                 items,
-                grid,
+                grid: kind === "spreadsheet" ? serializeSpreadsheetGrid(grid) : "",
                 context: kind === "notebook" ? input : "",
                 authors: [user.uid],
                 owner: user.uid,
@@ -1259,7 +1496,7 @@ export default function Notes() {
     }
     const success = await handleSave();
     if (success) {
-      alert("Notebook saved successfully!");
+      alert(t(PORTFOLIO_SAVE_MESSAGE_KEYS[kind].success));
       resetToNewNote("notebook", true);
     }
   };
@@ -1316,6 +1553,174 @@ export default function Notes() {
     }
   };
 
+  const portfolioEntries: PortfolioEntry[] = [
+    ...notebooks.map((notebook) => ({
+      id: notebook.id,
+      title: notebook.title || "(Untitled)",
+      kind: "notebook" as const,
+    })),
+    ...localProblems.map((problem) => ({
+      id: problem.id,
+      title: problem.title,
+      kind: "localProblem" as const,
+    })),
+  ];
+  const attachableProjects: AttachableProject[] = [
+    ...notebooks
+      .filter((notebook) => user && notebookOwnerId(notebook) === user.uid)
+      .map((notebook) => ({
+        id: notebook.id,
+        title: notebook.title || "(Untitled)",
+        kind: asPortfolioKind(notebook.kind),
+        linkAccess: notebook.linkAccess === true,
+      })),
+    ...localProblems.map((problem) => ({
+      id: problem.id,
+      title: problem.title,
+      kind: "localProblem" as const,
+      linkAccess: problem.linkAccess === true,
+    })),
+  ];
+  const exportFormats: ProjectExportFormat[] =
+    !isLocalProblemMode && kind === "spreadsheet"
+      ? ["xlsx", "csv", "txt", "pdf"]
+      : ["md", "txt", "pdf"];
+  const [exportFormat, setExportFormat] = useState<ProjectExportFormat>("md");
+  const selectedExportFormat = exportFormats.includes(exportFormat)
+    ? exportFormat
+    : exportFormats[0];
+  const handleExport = async () => {
+    const project = isLocalProblemMode
+      ? {
+          title: localProblemEditor.title,
+          kind: "localProblem" as const,
+          context: localProblemEditor.input,
+        }
+      : {
+          title,
+          kind,
+          context: kind === "notebook" ? input : "",
+          pages: kind === "notebook" ? flushNotebookPages() : [],
+          items,
+          grid,
+        };
+    try {
+      await exportProject(project, selectedExportFormat);
+    } catch (exportError) {
+      console.error("Could not export project:", exportError);
+      alert(
+        exportError instanceof Error
+          ? exportError.message
+          : t("notes.exportError")
+      );
+    }
+  };
+  const entriesInFolder = (folderId: string) =>
+    portfolioEntries.filter((entry) => (
+      (portfolioOrganization.assignments[portfolioWorkKey(entry.kind, entry.id)] || "") ===
+      folderId
+    ));
+  const portfolioFolderGroups =
+    portfolioFolderFilter === "all"
+      ? [
+          ...portfolioOrganization.folders.map((folder) => ({
+            ...folder,
+            entries: entriesInFolder(folder.id),
+          })),
+          {
+            id: "",
+            name: t("portfolio.unfiled"),
+            entries: entriesInFolder(""),
+          },
+        ]
+      : portfolioFolderFilter === "unfiled"
+        ? [{ id: "", name: t("portfolio.unfiled"), entries: entriesInFolder("") }]
+        : portfolioOrganization.folders
+            .filter((folder) => folder.id === portfolioFolderFilter)
+            .map((folder) => ({ ...folder, entries: entriesInFolder(folder.id) }));
+
+  const renderPortfolioEntry = (entry: PortfolioEntry) => {
+    const folderId =
+      portfolioOrganization.assignments[portfolioWorkKey(entry.kind, entry.id)] || "";
+    return (
+      <PortfolioWorkRow key={`${entry.kind}-${entry.id}`}>
+        <ProjectTitleClickable
+          onClick={() => {
+            if (entry.kind === "localProblem") {
+              openLocalProblem(entry.id);
+              return;
+            }
+            if (!confirmDiscardCurrentEditor()) return;
+            const notebook = notebooks.find((item) => item.id === entry.id);
+            if (!notebook) return;
+            applyDocument(notebook, notebook.id);
+            setCurrentProjectId(notebook.id);
+            setReadonly(false);
+            setAccessDenied(false);
+            setIsOwner(true);
+            setShowList(false);
+            setError(null);
+            editorRef.current?.closeFind();
+            navigate(`/notes/${notebook.id}`);
+          }}
+        >
+          <KindBadge
+            $color={
+              entry.kind === "notebook"
+                ? PORTFOLIO_COLORS[
+                    asPortfolioKind(notebooks.find((item) => item.id === entry.id)?.kind)
+                  ]
+                : PORTFOLIO_COLORS.localProblem
+            }
+          >
+            {entry.kind === "notebook"
+              ? PORTFOLIO_LABELS[
+                  asPortfolioKind(notebooks.find((item) => item.id === entry.id)?.kind)
+                ]
+              : t("title.localProblem")}
+          </KindBadge>
+          {entry.title}
+        </ProjectTitleClickable>
+        <PortfolioSelect
+          value={folderId}
+          aria-label={t("portfolio.moveToFolder")}
+          disabled={!portfolioOrganizationReady || portfolioOrganizationSaving}
+          onChange={(event) => {
+            void assignPortfolioWork(entry, event.target.value);
+          }}
+        >
+          <option value="">{t("portfolio.unfiled")}</option>
+          {portfolioOrganization.folders.map((folder) => (
+            <option key={folder.id} value={folder.id}>
+              {folder.name}
+            </option>
+          ))}
+        </PortfolioSelect>
+        {entry.kind === "notebook" ? (
+          <DeleteIconButton
+            onClick={(event) => {
+              event.stopPropagation();
+              void deleteNotebookById(entry.id);
+            }}
+          >
+            Delete
+          </DeleteIconButton>
+        ) : (
+          <DeleteIconButton
+            type="button"
+            disabled={localProblemEditor.loading}
+            onClick={(event) => {
+              event.stopPropagation();
+              void localProblemEditor.onDeleteById(entry.id, entry.title);
+            }}
+          >
+            Delete
+          </DeleteIconButton>
+        )}
+      </PortfolioWorkRow>
+    );
+  };
+
   if (accessDenied) {
     return (
       <>
@@ -1354,6 +1759,11 @@ export default function Notes() {
     <>
       <SideMenu />
       <GadtacTextEditor
+        key={
+          isLocalProblemMode
+            ? `localProblem:${localProblemId || "new"}`
+            : `notebook:${currentProjectId || "new"}:${kind}:${pageIndex}`
+        }
         ref={editorRef}
         user={user}
         accent={isLocalProblemMode ? PORTFOLIO_COLORS.localProblem : PORTFOLIO_COLORS[kind]}
@@ -1533,21 +1943,29 @@ export default function Notes() {
         onSave={async () => {
           if (isLocalProblemMode) {
             const success = await localProblemEditor.onSave();
-            if (success) alert("Local problem saved successfully!");
+            if (success) {
+              alert(t(PORTFOLIO_SAVE_MESSAGE_KEYS.localProblem.success));
+            }
             return success;
           }
           const success = await handleSave();
-          if (success) alert("Notebook saved successfully!");
+          if (success) {
+            alert(t(PORTFOLIO_SAVE_MESSAGE_KEYS[kind].success));
+          }
           return success;
         }}
         onSaveAs={async () => {
           if (isLocalProblemMode) {
             const success = await localProblemEditor.onSaveAs();
-            if (success) alert("Saved as a new local problem.");
+            if (success) {
+              alert(t(PORTFOLIO_SAVE_MESSAGE_KEYS.localProblem.saveAs));
+            }
             return success;
           }
           const success = await handleSaveAs();
-          if (success) alert("Saved as a new notebook.");
+          if (success) {
+            alert(t(PORTFOLIO_SAVE_MESSAGE_KEYS[kind].saveAs));
+          }
           return success;
         }}
         onExit={
@@ -1580,75 +1998,144 @@ export default function Notes() {
                   Hide my portfolio
                 </Button>
               </div>
-              <ProjectList>
-                {notebooks.length === 0 && localProblems.length === 0 ? (
-                  <ProjectListItem>No saved items found.</ProjectListItem>
-                ) : (
-                  <>
-                    {notebooks.map((notebook) => (
-                      <ProjectListItem key={notebook.id}>
-                        <ProjectTitleClickable
-                          onClick={() => {
-                            if (!confirmDiscardCurrentEditor()) return;
-                            applyDocument(notebook, notebook.id);
-                            setCurrentProjectId(notebook.id);
-                            setReadonly(false);
-                            setAccessDenied(false);
-                            setIsOwner(true);
-                            setShowList(false);
-                            setError(null);
-                            editorRef.current?.closeFind();
-                            navigate(`/notes/${notebook.id}`);
-                          }}
-                        >
-                          <KindBadge $color={PORTFOLIO_COLORS[asPortfolioKind(notebook.kind)]}>
-                            {PORTFOLIO_LABELS[asPortfolioKind(notebook.kind)]}
-                          </KindBadge>
-                          {notebook.title || "(Untitled)"}
-                        </ProjectTitleClickable>
-                        <DeleteIconButton
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            void deleteNotebookById(notebook.id);
-                          }}
-                        >
-                          Delete
-                        </DeleteIconButton>
-                      </ProjectListItem>
-                    ))}
-                    {localProblems.map((problem) => (
-                      <ProjectListItem key={problem.id}>
-                        <ProjectTitleClickable onClick={() => openLocalProblem(problem.id)}>
-                          <KindBadge $color={PORTFOLIO_COLORS.localProblem}>
-                            {t("title.localProblem")}
-                          </KindBadge>
-                          {problem.title}
-                        </ProjectTitleClickable>
-                        <DeleteIconButton
-                          type="button"
-                          disabled={localProblemEditor.loading}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            void localProblemEditor.onDeleteById(problem.id, problem.title);
-                          }}
-                        >
-                          Delete
-                        </DeleteIconButton>
-                      </ProjectListItem>
-                    ))}
-                  </>
+              <PortfolioControls
+                as="form"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void createPortfolioFolder();
+                }}
+              >
+                <PortfolioInput
+                  value={newPortfolioFolderName}
+                  maxLength={40}
+                  placeholder={t("portfolio.folderName")}
+                  aria-label={t("portfolio.folderName")}
+                  disabled={!portfolioOrganizationReady || portfolioOrganizationSaving}
+                  onChange={(event) => setNewPortfolioFolderName(event.target.value)}
+                />
+                <Button
+                  type="submit"
+                  disabled={!portfolioOrganizationReady || portfolioOrganizationSaving}
+                >
+                  {t("portfolio.createFolder")}
+                </Button>
+              </PortfolioControls>
+              <PortfolioControls>
+                <label htmlFor="portfolio-folder-filter">
+                  {t("portfolio.folderFilter")}
+                </label>
+                <PortfolioSelect
+                  id="portfolio-folder-filter"
+                  value={portfolioFolderFilter}
+                  disabled={!portfolioOrganizationReady}
+                  onChange={(event) => setPortfolioFolderFilter(event.target.value)}
+                >
+                  <option value="all">{t("portfolio.allItems")}</option>
+                  <option value="unfiled">{t("portfolio.unfiled")}</option>
+                  {portfolioOrganization.folders.map((folder) => (
+                    <option key={folder.id} value={folder.id}>
+                      {folder.name}
+                    </option>
+                  ))}
+                </PortfolioSelect>
+                {portfolioOrganization.folders.some(
+                  (folder) => folder.id === portfolioFolderFilter
+                ) && (
+                  <Button
+                    type="button"
+                    disabled={portfolioOrganizationSaving}
+                    onClick={() => void deletePortfolioFolder(portfolioFolderFilter)}
+                  >
+                    {t("portfolio.deleteFolder")}
+                  </Button>
                 )}
+              </PortfolioControls>
+              {portfolioOrganizationError && (
+                <div role="alert" style={{ color: "#ff8080" }}>
+                  {portfolioOrganizationError}
+                </div>
+              )}
+              {!portfolioOrganizationReady && !portfolioOrganizationError && (
+                <div style={{ color: "#aaa" }}>{t("widgets.loading")}</div>
+              )}
+              <ProjectList>
+                {portfolioOrganizationReady &&
+                portfolioEntries.length === 0 &&
+                portfolioOrganization.folders.length === 0 ? (
+                  <ProjectListItem>No saved items found.</ProjectListItem>
+                ) : portfolioOrganizationReady ? (
+                  portfolioFolderGroups.flatMap((group) => [
+                    <PortfolioFolderHeading key={`folder-${group.id || "unfiled"}`}>
+                      {`📁 ${group.name} (${group.entries.length})`}
+                    </PortfolioFolderHeading>,
+                    ...(group.entries.length > 0
+                      ? group.entries.map(renderPortfolioEntry)
+                      : [
+                          <ProjectListItem key={`empty-${group.id || "unfiled"}`}>
+                            {t("portfolio.emptyFolder")}
+                          </ProjectListItem>,
+                        ]),
+                  ])
+                ) : null}
+                {portfolioOrganizationReady &&
+                  portfolioEntries.length === 0 &&
+                  portfolioFolderGroups.length === 0 && (
+                    <ProjectListItem>No saved items found.</ProjectListItem>
+                  )}
               </ProjectList>
             </>
           ) : null
         }
         toolbar={
           <>
+            <PortfolioControls>
+              <label htmlFor="project-export-format">{t("notes.exportFormat")}</label>
+              <PortfolioSelect
+                id="project-export-format"
+                value={selectedExportFormat}
+                onChange={(event) =>
+                  setExportFormat(event.target.value as ProjectExportFormat)
+                }
+              >
+                {exportFormats.map((format) => (
+                  <option key={format} value={format}>
+                    {t(
+                      format === "md"
+                        ? "notes.exportMd"
+                        : format === "txt"
+                          ? "notes.exportTxt"
+                          : format === "csv"
+                            ? "notes.exportCsv"
+                            : format === "xlsx"
+                              ? "notes.exportXlsx"
+                              : "notes.exportPdf"
+                    )}
+                  </option>
+                ))}
+              </PortfolioSelect>
+              <Button type="button" onClick={() => void handleExport()}>
+                {t("notes.export")}
+              </Button>
+            </PortfolioControls>
+            {user &&
+            (isLocalProblemMode || kind === "notebook") &&
+            (isLocalProblemMode ? !localProblemEditor.readonly : !readonly) ? (
+              <AttachProjectWidget
+                user={user}
+                projects={attachableProjects}
+                currentProjectId={
+                  isLocalProblemMode ? localProblemEditor.projectId : currentProjectId
+                }
+                onAttach={(markdown) => editorRef.current?.insertTextAtCursor(markdown)}
+              />
+            ) : null}
             {isLocalProblemMode && user && !localProblemEditor.readonly ? (
               <Button
                 onClick={async () => {
                   const success = await localProblemEditor.onSave();
-                  if (success) alert("Local problem saved successfully!");
+                  if (success) {
+                    alert(t(PORTFOLIO_SAVE_MESSAGE_KEYS.localProblem.success));
+                  }
                 }}
                 disabled={localProblemEditor.loading}
               >
@@ -1663,7 +2150,9 @@ export default function Notes() {
               <Button
                 onClick={async () => {
                   const success = await handleSave();
-                  if (success) alert("Notebook saved successfully!");
+                  if (success) {
+                    alert(t(PORTFOLIO_SAVE_MESSAGE_KEYS[kind].success));
+                  }
                 }}
                 disabled={saving}
               >

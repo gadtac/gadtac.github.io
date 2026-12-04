@@ -10,10 +10,13 @@ import {
 import { db } from "../firebase";
 import {
   asPortfolioKind,
-  emptyGrid,
   type ListItem,
   type PortfolioKind,
 } from "../components/portfolio-body";
+import {
+  parseSpreadsheetGrid,
+  serializeSpreadsheetGrid,
+} from "./spreadsheet-grid";
 
 export const DELETED_WORK_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -24,7 +27,7 @@ export type DeletedNotebookPayload = {
   kind: PortfolioKind;
   pages: string[];
   items: ListItem[];
-  grid: string[][];
+  grid: string;
   context: string;
   authors: string[];
   owner: string;
@@ -51,6 +54,30 @@ function parseItem(id: string, data: Record<string, unknown>): DeletedWork | nul
     return null;
   }
   const deletedAt = typeof data.deletedAt === "number" ? data.deletedAt : 0;
+  const rawPayload =
+    data.payload && typeof data.payload === "object"
+      ? (data.payload as Record<string, unknown>)
+      : null;
+  const payload: DeletedNotebookPayload | undefined = rawPayload
+    ? {
+        title: typeof rawPayload.title === "string" ? rawPayload.title : "",
+        kind: asPortfolioKind(rawPayload.kind),
+        pages: Array.isArray(rawPayload.pages)
+          ? rawPayload.pages.filter((page): page is string => typeof page === "string")
+          : [],
+        items: Array.isArray(rawPayload.items) ? (rawPayload.items as ListItem[]) : [],
+        grid:
+          typeof rawPayload.grid === "string"
+            ? rawPayload.grid
+            : serializeSpreadsheetGrid(parseSpreadsheetGrid(rawPayload.grid)),
+        context: typeof rawPayload.context === "string" ? rawPayload.context : "",
+        authors: Array.isArray(rawPayload.authors)
+          ? rawPayload.authors.filter((author): author is string => typeof author === "string")
+          : [],
+        owner: typeof rawPayload.owner === "string" ? rawPayload.owner : "",
+      }
+    : undefined;
+
   return {
     id,
     kind,
@@ -58,9 +85,7 @@ function parseItem(id: string, data: Record<string, unknown>): DeletedWork | nul
     pageNumber: typeof data.pageNumber === "number" ? data.pageNumber : undefined,
     pageContent: typeof data.pageContent === "string" ? data.pageContent : undefined,
     notebookId: typeof data.notebookId === "string" ? data.notebookId : undefined,
-    payload: data.payload && typeof data.payload === "object"
-      ? (data.payload as DeletedNotebookPayload)
-      : undefined,
+    payload,
     deletedAt,
   };
 }
@@ -130,7 +155,7 @@ export async function restoreDeletedWork(
           kind: "notebook",
           pages,
           items: [],
-          grid: [],
+          grid: "",
           context: pages[0] || "",
           authors: Array.isArray(current.authors) ? current.authors.filter((a) => typeof a === "string") : [uid],
           owner: typeof current.owner === "string" ? current.owner : uid,
@@ -149,7 +174,7 @@ export async function restoreDeletedWork(
       kind: "notebook",
       pages: [pageContent],
       items: [],
-      grid: [],
+      grid: "",
       context: pageContent,
       authors: [uid],
       owner: uid,
@@ -164,7 +189,7 @@ export async function restoreDeletedWork(
     kind: asPortfolioKind(item.kind),
     pages: [""],
     items: [],
-    grid: emptyGrid(),
+    grid: "",
     context: "",
     authors: [uid],
     owner: uid,

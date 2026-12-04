@@ -97,8 +97,93 @@ async function countContributions(uid: string, stored: number, strict = false) {
 
 const syncedThisSession = new Set<string>();
 const inFlightSyncs = new Map<string, Promise<UserProgress | null>>();
+const calculatedProgressCache = new Map<
+  string,
+  { signature: string; expiresAt: number; progress: UserProgress }
+>();
+const inFlightCalculations = new Map<
+  string,
+  { signature: string; promise: Promise<UserProgress> }
+>();
+const CALCULATED_PROGRESS_CACHE_MS = 60_000;
 
 type SyncUserProgressOptions = { force?: boolean };
+
+export function calculateUserProgress(
+  uid: string,
+  data: {
+    solvedProblems?: unknown;
+    nickname?: unknown;
+    streak?: unknown;
+  },
+  options: {
+    difficultiesByNumber?: ReadonlyMap<number, string>;
+    force?: boolean;
+  } = {}
+): Promise<UserProgress> {
+  const solved = asNumberArray(data.solvedProblems);
+  const nickname = typeof data.nickname === "string" ? data.nickname.trim() : "";
+  const streak =
+    typeof data.streak === "number" && data.streak > 0 ? Math.floor(data.streak) : 0;
+  const difficulties = options.difficultiesByNumber
+    ? [...options.difficultiesByNumber.entries()].sort(([left], [right]) => left - right)
+    : null;
+  const signature = JSON.stringify({ solved, nickname, streak, difficulties });
+  const cached = calculatedProgressCache.get(uid);
+  if (
+    !options.force &&
+    cached?.signature === signature &&
+    cached.expiresAt > Date.now()
+  ) {
+    return Promise.resolve(cached.progress);
+  }
+
+  const pending = inFlightCalculations.get(uid);
+  if (!options.force && pending?.signature === signature) return pending.promise;
+
+  const promise = (async () => {
+    const [loadedDifficulties, createdProblemCount, contributionCount] =
+      await Promise.all([
+        options.difficultiesByNumber
+          ? Promise.resolve(
+              solved.map((number) => options.difficultiesByNumber?.get(number) || "0")
+            )
+          : loadProblemDifficulties(solved, { strict: true }),
+        countCreatedProblems(nickname, 0, true),
+        countContributions(uid, 0, true),
+      ]);
+    const breakdown = computeRating({
+      difficulties: loadedDifficulties,
+      solvedCount: solved.length,
+      createdCount: createdProblemCount,
+      contributionCount,
+    });
+    return {
+      ...breakdown,
+      badges: earnedBadgeIds(solved.length, streak),
+      createdProblemCount,
+      contributionCount,
+      solvedCount: solved.length,
+      streak,
+    };
+  })();
+  const calculation = { signature, promise };
+  inFlightCalculations.set(uid, calculation);
+  return promise
+    .then((progress) => {
+      calculatedProgressCache.set(uid, {
+        signature,
+        expiresAt: Date.now() + CALCULATED_PROGRESS_CACHE_MS,
+        progress,
+      });
+      return progress;
+    })
+    .finally(() => {
+      if (inFlightCalculations.get(uid) === calculation) {
+        inFlightCalculations.delete(uid);
+      }
+    });
+}
 
 export function syncUserProgress(
   uid: string,
@@ -238,6 +323,7 @@ async function performUserProgressSync(
 
   if (mismatch) await reportRatingMismatch(uid, mismatch);
   invalidateRatingCache(uid);
+  calculatedProgressCache.delete(uid);
   syncedThisSession.add(uid);
   return {
     ...breakdown,
@@ -321,6 +407,7 @@ export async function backfillAllUserProgress() {
     });
     if (mismatch) await reportRatingMismatch(uid, mismatch);
     invalidateRatingCache(uid);
+    calculatedProgressCache.delete(uid);
     updated += 1;
   }
 

@@ -20,185 +20,6 @@ const REGION = "asia-northeast1";
 
 type DocSnap = QueryDocumentSnapshot<DocumentData>;
 
-const DIFFICULTY_POINTS: Record<string, number> = {
-  N: 4,
-  Z: 8,
-  Q: 14,
-  R: 18,
-  C: 23,
-  H: 27,
-  O: 30,
-  S: 35,
-};
-const RATING_RECONCILE_TTL_MS = 60_000;
-
-type RatingReconciliationResult = {
-  rating: number;
-  ratingStatus: string;
-  badges: string[];
-  createdProblemCount: number;
-  contributionCount: number;
-  solvedCount: number;
-  streak: number;
-};
-
-function ratingStatusFor(rating: number) {
-  if (rating >= 3450) return "Potassium";
-  if (rating >= 3301) return "Sodium";
-  if (rating >= 3001) return "Platinum";
-  if (rating >= 2601) return "Palladium";
-  if (rating >= 2201) return "Mercury";
-  if (rating >= 2001) return "Gold";
-  if (rating >= 1701) return "Silver";
-  if (rating >= 1351) return "Tin";
-  if (rating >= 951) return "Nickel";
-  if (rating >= 601) return "Copper";
-  if (rating >= 351) return "Zinc";
-  if (rating >= 201) return "Aluminum";
-  if (rating >= 141) return "Lead";
-  if (rating >= 71) return "Magnesium";
-  return "Iron";
-}
-
-function earnedProgressBadges(solvedCount: number, streak: number) {
-  const badges: string[] = [];
-  if (solvedCount >= 1) badges.push("gadtac");
-  for (let power = 1; power <= 10; power += 1) {
-    if (streak >= 2 ** power) badges.push(`two_power_${power}`);
-  }
-  return badges;
-}
-
-function hasRecentRatingReconciliation(value: unknown) {
-  if (
-    !value ||
-    typeof value !== "object" ||
-    !("toMillis" in value) ||
-    typeof value.toMillis !== "function"
-  ) {
-    return false;
-  }
-  const age = Date.now() - value.toMillis();
-  return age >= 0 && age < RATING_RECONCILE_TTL_MS;
-}
-
-function isRatingConsistent(data: DocumentData) {
-  const expectedStatus =
-    typeof data.rating === "number" && Number.isFinite(data.rating) ?
-      ratingStatusFor(data.rating) :
-      null;
-  return (
-    Number.isInteger(data.rating) &&
-    data.rating >= 0 &&
-    expectedStatus !== null &&
-    data.ratingStatus === expectedStatus &&
-    (!("status" in data) || data.status === expectedStatus) &&
-    (!("tier" in data) || data.tier === expectedStatus) &&
-    Number.isInteger(data.createdProblemCount) &&
-    data.createdProblemCount >= 0 &&
-    Number.isInteger(data.contributionCount) &&
-    data.contributionCount >= 0 &&
-    Array.isArray(data.badges)
-  );
-}
-
-function reconciliationResult(data: DocumentData): RatingReconciliationResult {
-  const rating =
-    typeof data.rating === "number" && Number.isFinite(data.rating) ?
-      Math.floor(data.rating) :
-      0;
-  return {
-    rating,
-    ratingStatus: ratingStatusFor(rating),
-    badges: Array.isArray(data.badges) ?
-      data.badges.filter((badge: unknown): badge is string => typeof badge === "string") :
-      [],
-    createdProblemCount:
-      typeof data.createdProblemCount === "number" ? data.createdProblemCount : 0,
-    contributionCount:
-      typeof data.contributionCount === "number" ? data.contributionCount : 0,
-    solvedCount: Array.isArray(data.solvedProblems) ? data.solvedProblems.length : 0,
-    streak: typeof data.streak === "number" ? data.streak : 0,
-  };
-}
-
-async function findUserRef(uid: string) {
-  const directRef = db.collection("users").doc(uid);
-  if ((await directRef.get()).exists) return directRef;
-  const legacy = await db.collection("users").where("id", "==", uid).limit(1).get();
-  return legacy.docs[0]?.ref ?? null;
-}
-
-async function computeUserRating(uid: string, data: DocumentData) {
-  const solved = Array.isArray(data.solvedProblems) ?
-    Array.from(
-      new Set(
-        data.solvedProblems.filter(
-          (number: unknown): number is number =>
-            typeof number === "number" && Number.isFinite(number),
-        ),
-      )
-    ) :
-    [];
-  const difficultiesByNumber = new Map<number, string>();
-
-  for (let index = 0; index < solved.length; index += 10) {
-    const batch = solved.slice(index, index + 10);
-    if (batch.length === 0) continue;
-    const snapshot = await db.collection("problems")
-      .where("number", "in", batch)
-      .get();
-    snapshot.docs.forEach((problem) => {
-      const problemData = problem.data();
-      if (typeof problemData.number !== "number") return;
-      const communityDifficulty = problemData.communityDifficulty;
-      const difficulty = typeof communityDifficulty === "string" &&
-        typeof DIFFICULTY_POINTS[communityDifficulty] === "number" ?
-        communityDifficulty :
-        typeof problemData.difficulty === "string" ?
-          problemData.difficulty :
-          "0";
-      difficultiesByNumber.set(problemData.number, difficulty);
-    });
-  }
-
-  const points = solved
-    .map((number) => {
-      const score = DIFFICULTY_POINTS[difficultiesByNumber.get(number) || "0"];
-      return typeof score === "number" ? score : 0;
-    })
-    .sort((left, right) => right - left);
-  const sigma1 = points.slice(0, 100).reduce((sum, point) => sum + point, 0);
-  const sigma2 = Math.floor(220 * (1 - 0.999 ** solved.length));
-  const nickname = typeof data.nickname === "string" ? data.nickname.trim() : "";
-  const streak =
-    typeof data.streak === "number" && data.streak > 0 ? Math.floor(data.streak) : 0;
-  const [createdProblemCount, contributionSnapshot] = await Promise.all([
-    nickname ?
-      db.collection("problems").where("creator", "==", nickname).get() :
-      Promise.resolve(null),
-    db.collectionGroup("difficultyVotes").where("uid", "==", uid).get(),
-  ]);
-  const createdCount = createdProblemCount?.size ?? 0;
-  const contributionCount = contributionSnapshot.size;
-  const sigma3 = Math.floor(
-    100 * (1 - 0.997 ** Math.max(0, createdCount + 0.1 * contributionCount)),
-  );
-  const rating = sigma1 + sigma2 + sigma3;
-  return {
-    rating,
-    ratingStatus: ratingStatusFor(rating),
-    sigma1,
-    sigma2,
-    sigma3,
-    badges: earnedProgressBadges(solved.length, streak),
-    createdProblemCount: createdCount,
-    contributionCount,
-    solvedCount: solved.length,
-    streak,
-  };
-}
-
 async function commitUpdates(
   docs: DocSnap[],
   patch: UpdateData<DocumentData>,
@@ -372,6 +193,7 @@ async function deleteOwnedDocuments(uid: string) {
 }
 
 export async function purgeAccount(uid: string) {
+  await db.collection("portfolioSettings").doc(uid).delete();
   await anonymizeProblems(uid);
   await commitUpdates(
     await queryBy("papers", "authorId", uid),
@@ -406,12 +228,14 @@ export async function purgeAccount(uid: string) {
   if (direct.exists) {
     await deleteSubcollection(userRef, "streaks");
     await deleteSubcollection(userRef, "notifications");
+    await deleteSubcollection(userRef, "savedUtterances");
     await userRef.delete();
   }
   const legacy = await db.collection("users").where("id", "==", uid).get();
   for (const extra of legacy.docs) {
     await deleteSubcollection(extra.ref, "streaks");
     await deleteSubcollection(extra.ref, "notifications");
+    await deleteSubcollection(extra.ref, "savedUtterances");
     await extra.ref.delete();
   }
 
@@ -437,145 +261,6 @@ async function processUid(uid: string) {
   }, {merge: true});
   await purgeAccount(uid);
 }
-
-async function reconcileProfileRating(uid: string, reporterUID: string) {
-  const userRef = await findUserRef(uid);
-  if (!userRef) {
-    throw new HttpsError("not-found", "The requested profile does not exist.");
-  }
-
-  const userSnapshot = await userRef.get();
-  const userData = userSnapshot.data();
-  if (!userSnapshot.exists || !userData) {
-    throw new HttpsError("not-found", "The requested profile does not exist.");
-  }
-  if (
-    hasRecentRatingReconciliation(userData.ratingReconciledAt) &&
-    isRatingConsistent(userData)
-  ) {
-    return reconciliationResult(userData);
-  }
-
-  const computed = await computeUserRating(uid, userData);
-  const timestamp = new Date().toISOString();
-  return db.runTransaction(async (transaction) => {
-    const latestSnapshot = await transaction.get(userRef);
-    const latestData = latestSnapshot.data();
-    if (!latestSnapshot.exists || !latestData) {
-      throw new HttpsError("not-found", "The requested profile does not exist.");
-    }
-    if (
-      hasRecentRatingReconciliation(latestData.ratingReconciledAt) &&
-      isRatingConsistent(latestData)
-    ) {
-      return reconciliationResult(latestData);
-    }
-
-    const solvedAtStart = Array.isArray(userData.solvedProblems) ?
-      userData.solvedProblems :
-      [];
-    const solvedNow = Array.isArray(latestData.solvedProblems) ?
-      latestData.solvedProblems :
-      [];
-    if (
-      userData.nickname !== latestData.nickname ||
-      userData.streak !== latestData.streak ||
-      JSON.stringify(solvedAtStart) !== JSON.stringify(solvedNow)
-    ) {
-      throw new HttpsError(
-        "aborted",
-        "The profile changed during rating reconciliation. Please retry.",
-      );
-    }
-
-    const storedRating =
-      typeof latestData.rating === "number" && Number.isFinite(latestData.rating) ?
-        latestData.rating :
-        null;
-    const storedStatus =
-      typeof latestData.ratingStatus === "string" ?
-        latestData.ratingStatus :
-        typeof latestData.status === "string" ?
-          latestData.status :
-          typeof latestData.tier === "string" ?
-            latestData.tier :
-            null;
-    const ratingMismatch = storedRating !== computed.rating;
-    const tierMismatch =
-      latestData.ratingStatus !== computed.ratingStatus ||
-      ("status" in latestData && latestData.status !== computed.ratingStatus) ||
-      ("tier" in latestData && latestData.tier !== computed.ratingStatus);
-
-    transaction.update(userRef, {
-      rating: computed.rating,
-      ratingStatus: computed.ratingStatus,
-      ...("status" in latestData ?
-        {status: computed.ratingStatus} :
-        {}),
-      ...("tier" in latestData ?
-        {tier: computed.ratingStatus} :
-        {}),
-      createdProblemCount: computed.createdProblemCount,
-      contributionCount: computed.contributionCount,
-      badges: computed.badges,
-      ratingReconciledAt: FieldValue.serverTimestamp(),
-    });
-
-    if (ratingMismatch || tierMismatch) {
-      const reportRef = db.collection("mismatchReports").doc(
-        `rating-${uid}-${storedRating ?? "missing"}-${computed.rating}`,
-      );
-      const ratingSummary =
-        `Stored rating ${storedRating ?? "missing"} does not match ` +
-        `computed ${computed.rating} (${computed.ratingStatus}).`;
-      const tierSummary =
-        `Stored tier ${storedStatus ?? "missing"} should be ${computed.ratingStatus}.`;
-      const summary = [
-        ratingMismatch ? ratingSummary : "",
-        tierMismatch ? tierSummary : "",
-      ]
-        .filter(Boolean)
-        .join(" ");
-      transaction.set(reportRef, {
-        kind: "rating-tier",
-        summary,
-        suspectUid: uid,
-        storedRating,
-        computedRating: computed.rating,
-        storedStatus: storedStatus || "",
-        expectedStatus: computed.ratingStatus,
-        inflated: storedRating !== null && storedRating > computed.rating,
-        tierMismatch,
-        reporterUID,
-        timestamp,
-      });
-    }
-
-    return computed;
-  });
-}
-
-export const reconcileUserRating = onCall({
-  region: REGION,
-  timeoutSeconds: 120,
-  memory: "512MiB",
-}, async (request) => {
-  if (!request.auth?.uid) {
-    throw new HttpsError("unauthenticated", "Sign in to view user ratings.");
-  }
-  const uid = request.data?.uid;
-  if (typeof uid !== "string" || !uid.trim() || uid.length > 128) {
-    throw new HttpsError("invalid-argument", "A valid profile UID is required.");
-  }
-
-  try {
-    return await reconcileProfileRating(uid.trim(), request.auth.uid);
-  } catch (error) {
-    if (error instanceof HttpsError) throw error;
-    logger.error(`Could not reconcile rating for ${uid}.`, error);
-    throw new HttpsError("internal", "The profile rating could not be reconciled.");
-  }
-});
 
 export const requestAccountDeletion = onCall({
   region: REGION,

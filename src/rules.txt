@@ -410,6 +410,10 @@ service cloud.firestore {
         );
     }
 
+    match /portfolioSettings/{userId} {
+        allow read, write: if isSelf(userId);
+    }
+
 
     // =========================================================
     // USER NOTIFICATIONS
@@ -448,6 +452,43 @@ service cloud.firestore {
           request.auth.uid == userId
           || isAdmin()
         );
+    }
+
+    match /users/{userId}/savedUtterances/{utteranceId} {
+        allow read, delete: if signedIn()
+          && (
+            request.auth.uid == userId
+            || isAdmin()
+          );
+
+        allow create: if signedIn()
+          && request.auth.uid == userId
+          && request.resource.data.keys().hasAll([
+            "source",
+            "sourceId",
+            "sourceTitle",
+            "author",
+            "content",
+            "createdAt"
+          ])
+          && request.resource.data.keys().hasOnly([
+            "source",
+            "sourceId",
+            "sourceTitle",
+            "author",
+            "content",
+            "createdAt"
+          ])
+          && request.resource.data.source in ["monoid", "gamma-chat"]
+          && request.resource.data.sourceId is string
+          && request.resource.data.sourceTitle is string
+          && request.resource.data.author is string
+          && request.resource.data.content is string
+          && request.resource.data.content.size() > 0
+          && request.resource.data.content.size() <= 20000
+          && request.resource.data.createdAt == request.time;
+
+        allow update: if false;
     }
 
 

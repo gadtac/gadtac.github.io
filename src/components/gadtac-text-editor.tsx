@@ -551,7 +551,34 @@ function renderPearlText(text: string) {
 
 export type GadtacTextEditorHandle = {
   closeFind: () => void;
+  insertTextAtCursor: (text: string) => void;
 };
+
+type TextHistoryEntry = {
+  value: string;
+  selectionStart: number;
+  selectionEnd: number;
+};
+
+type TextFieldHistory = {
+  value: string;
+  undo: TextHistoryEntry[];
+  redo: TextHistoryEntry[];
+};
+
+const MAX_UNDO_STEPS = 100;
+
+function firstDifferentIndex(previous: string, next: string) {
+  let index = 0;
+  while (
+    index < previous.length &&
+    index < next.length &&
+    previous[index] === next[index]
+  ) {
+    index += 1;
+  }
+  return index;
+}
 
 export type GadtacExtraField = {
   value: string;
@@ -635,6 +662,14 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
     const mainPearlRef = useRef<HTMLDivElement>(null);
     const extraPearlRef = useRef<HTMLDivElement>(null);
     const copyBuffersRef = useRef<string[]>(Array.from({ length: MAX_PAIR_SLOTS }, () => ""));
+    const historyRef = useRef({
+      main: { value, undo: [] as TextHistoryEntry[], redo: [] as TextHistoryEntry[] },
+      extra: {
+        value: extra?.value ?? "",
+        undo: [] as TextHistoryEntry[],
+        redo: [] as TextHistoryEntry[],
+      },
+    });
 
     const valueRef = useRef(value);
     const extraValueRef = useRef(extra?.value ?? "");
@@ -663,9 +698,63 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
       element instanceof HTMLTextAreaElement &&
       (element === mainRef.current || element === extraRef.current);
 
-    const writeField = (textarea: HTMLTextAreaElement, next: string) => {
+    const historyFor = (textarea: HTMLTextAreaElement) =>
+      textarea === extraRef.current ? historyRef.current.extra : historyRef.current.main;
+
+    const recordFieldChange = (
+      textarea: HTMLTextAreaElement,
+      next: string,
+      selectionStart = textarea.selectionStart,
+      selectionEnd = textarea.selectionEnd
+    ) => {
+      const history = historyFor(textarea);
+      if (history.value === next) return;
+      history.undo.push({
+        value: history.value,
+        selectionStart,
+        selectionEnd,
+      });
+      if (history.undo.length > MAX_UNDO_STEPS) history.undo.shift();
+      history.redo = [];
+      history.value = next;
+    };
+
+    const writeField = (
+      textarea: HTMLTextAreaElement,
+      next: string,
+      selectionStart = textarea.selectionStart,
+      selectionEnd = textarea.selectionEnd
+    ) => {
+      recordFieldChange(textarea, next, selectionStart, selectionEnd);
       if (textarea === mainRef.current) onChangeRef.current(next);
       else if (textarea === extraRef.current) extraOnChangeRef.current?.(next);
+    };
+
+    const applyHistory = (
+      textarea: HTMLTextAreaElement,
+      direction: "undo" | "redo"
+    ) => {
+      const history = historyFor(textarea);
+      const source = direction === "undo" ? history.undo : history.redo;
+      const destination = direction === "undo" ? history.redo : history.undo;
+      const previous = source.pop();
+      if (!previous) return;
+      destination.push({
+        value: history.value,
+        selectionStart: textarea.selectionStart,
+        selectionEnd: textarea.selectionEnd,
+      });
+      history.value = previous.value;
+      if (textarea === mainRef.current) onChangeRef.current(previous.value);
+      else extraOnChangeRef.current?.(previous.value);
+      setTimeout(() => {
+        textarea.focus();
+        textarea.setSelectionRange(
+          Math.min(previous.selectionStart, previous.value.length),
+          Math.min(previous.selectionEnd, previous.value.length)
+        );
+        syncOverlays(textarea, overlaysFor(textarea));
+      }, 0);
     };
 
     const overlaysFor = (textarea: HTMLTextAreaElement) =>
@@ -679,7 +768,38 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
       setCurrentMatchIndex(0);
     };
 
-    useImperativeHandle(ref, () => ({ closeFind }), []);
+    const insertTextAtCursor = (text: string) => {
+      if (readOnly || !text) return;
+      const textarea = mainRef.current;
+      if (!textarea) return;
+
+      const start = textarea.selectionStart;
+      const end = textarea.selectionEnd;
+      writeField(
+        textarea,
+        textarea.value.slice(0, start) + text + textarea.value.slice(end),
+        start + text.length,
+        start + text.length
+      );
+      setTimeout(() => {
+        textarea.focus();
+        textarea.setSelectionRange(start + text.length, start + text.length);
+        syncOverlays(textarea, overlaysFor(textarea));
+      }, 0);
+    };
+
+    useImperativeHandle(ref, () => ({ closeFind, insertTextAtCursor }), [readOnly]);
+
+    useEffect(() => {
+      if (historyRef.current.main.value === value) return;
+      historyRef.current.main = { value, undo: [], redo: [] };
+    }, [value]);
+
+    useEffect(() => {
+      const nextValue = extra?.value ?? "";
+      if (historyRef.current.extra.value === nextValue) return;
+      historyRef.current.extra = { value: nextValue, undo: [], redo: [] };
+    }, [extra?.value]);
 
     useEffect(() => {
       const migrated = migratePearlMarkers(value);
@@ -802,7 +922,7 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
     };
 
     useEffect(() => {
-      if (!editorSetting || showEditorSettingsModal || showPearlMenu) return;
+      if (showEditorSettingsModal || showPearlMenu) return;
 
       const heldKeys = new Set<string>();
       const heldModifiers = new Set<string>();
@@ -817,7 +937,9 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
       let pendingSlot = 0;
       let chordIdleTimer: ReturnType<typeof setTimeout> | null = null;
 
-      const shortcuts = Object.entries(editorSetting.keybinds).flatMap(
+      const shortcuts = Object.entries(
+        (editorSetting ?? getDefaultEditorSetting()).keybinds
+      ).flatMap(
         ([actionId, bound]) =>
           splitKeybinds(bound)
             .map((shortcut, slot) => ({ actionId, shortcut, slot }))
@@ -917,9 +1039,9 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
         } else if (!activeTextarea) {
           return;
         } else if (boundAction === "undo") {
-          document.execCommand("undo");
+          applyHistory(activeTextarea, "undo");
         } else if (boundAction === "redo") {
-          document.execCommand("redo");
+          applyHistory(activeTextarea, "redo");
         } else if (boundAction === "copy") {
           const selectedText = activeTextarea.value.slice(
             activeTextarea.selectionStart,
@@ -1122,6 +1244,21 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
           }
           return;
         }
+        const target = event.target instanceof Element ? event.target : null;
+        if (
+          isEditorField(target) &&
+          (event.ctrlKey || event.metaKey) &&
+          !event.altKey &&
+          ["z", "y"].includes(event.key.toLowerCase())
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          const direction =
+            event.key.toLowerCase() === "y" || event.shiftKey ? "redo" : "undo";
+          applyHistory(target, direction);
+          clearCapture();
+          return;
+        }
         if (!isAllowedKey(event)) return;
 
         if (pendingPrefixKey) {
@@ -1225,7 +1362,7 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
       const textarea = mainRef.current;
       if (!textarea) return;
       const patch = patcher(textarea.value, textarea.selectionStart, textarea.selectionEnd);
-      onChange(patch.text);
+      writeField(textarea, patch.text);
       setTimeout(() => {
         textarea.focus();
         textarea.setSelectionRange(patch.start, patch.end);
@@ -1253,7 +1390,13 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
           value={fieldValue}
           disabled={readOnly}
           placeholder={fieldPlaceholder}
-          onChange={(event) => fieldOnChange(event.target.value)}
+          onChange={(event) => {
+            const textarea = event.currentTarget;
+            const next = textarea.value;
+            const changeStart = firstDifferentIndex(historyFor(textarea).value, next);
+            recordFieldChange(textarea, next, changeStart, changeStart);
+            fieldOnChange(next);
+          }}
           onScroll={(event) =>
             syncOverlays(event.currentTarget, [highlightRef.current, pearlRef.current])
           }

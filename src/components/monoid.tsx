@@ -31,6 +31,8 @@ import { loadNickname, nicknameFromUserData } from '../game/user-label';
 import { NAMELESS_SCHOLAR } from '../game/nameless-scholar';
 import { ChatMessageBody } from './chat-message-body';
 import { usePageTitle } from '../page-title';
+import { useLanguage } from '../language';
+import { saveUtterance } from '../game/saved-utterances';
 import AttachProblemWidget from './attach-problem-widget';
 import { appendProblemLink } from '../game/attachable-problems';
 import { markDocumentsRead, parseReadBy, readerCount } from '../game/read-receipts';
@@ -542,6 +544,7 @@ const EditIcon = () => (
     );
   };
 const Monoids : React.FC = () => {
+  const { t } = useLanguage();
   const { monoidId } = useParams<{ monoidId: string }>();
   
   const [monoidName, setMonoidName] = useState<string>('');
@@ -1058,6 +1061,24 @@ const fetchUserNickname = async (userId: string): Promise<string> => {
     setEditInput(message.content);
     setShowOptionsForMessage(null);
   };
+
+  const handleSaveUtterance = async (message: ChatMessage) => {
+    if (!user || !monoidId) return;
+    try {
+      await saveUtterance(user.uid, {
+        source: "monoid",
+        sourceId: `${monoidId}/${message.id}`,
+        sourceTitle: monoidName || "Bonfire",
+        author: userNicknames[message.authorId] || message.nickname || "user",
+        content: message.content,
+      });
+      setShowOptionsForMessage(null);
+      alert(t("chat.utteranceSaved"));
+    } catch (saveError) {
+      console.error("Could not save Monoid message:", saveError);
+      alert(t("chat.saveUtteranceError"));
+    }
+  };
   
   const handleUpdateMessage = async () => {
     if (!monoidId || !editingMessageId || !user) return;
@@ -1537,6 +1558,11 @@ const fetchUserNickname = async (userId: string): Promise<string> => {
         <OptionItem onClick={() => handleEditMessage(msg)}>Edit</OptionItem>
         <OptionItem onClick={() => handleDeleteMessage(msg.id)}>Delete</OptionItem>
       </>
+    )}
+    {user && msg.content.trim() && (
+      <OptionItem onClick={() => void handleSaveUtterance(msg)}>
+        {t("chat.saveUtterance")}
+      </OptionItem>
     )}
     <OptionItem
       onClick={() => {

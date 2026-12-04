@@ -12,8 +12,10 @@ import {
 import { onAuthStateChanged } from "firebase/auth";
 import {
   collection,
+  doc,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   where,
@@ -25,6 +27,12 @@ import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 import { auth, db } from "../firebase";
 import { useLanguage } from "../language";
+import {
+  emptyPortfolioOrganization,
+  parsePortfolioOrganization,
+  portfolioWorkKey,
+  type PortfolioOrganization,
+} from "../game/portfolio-folders";
 
 type WidgetType = "fractal" | "projects" | "problem" | "random" | "whiteboard";
 
@@ -346,6 +354,13 @@ const EntryName = styled.span`
 const EntryKind = styled.span`
   color: #94a8ba;
   font-size: 11px;
+`;
+
+const ProjectFolderHeading = styled.div`
+  padding: 5px 2px 0;
+  color: #a9c5df;
+  font-size: 12px;
+  font-weight: 800;
 `;
 
 const DetailToolbar = styled.div`
@@ -1102,12 +1117,35 @@ function ProjectsWidget({
 }) {
   const { t } = useLanguage();
   const [entries, setEntries] = useState<ProjectEntry[]>([]);
+  const [organization, setOrganization] = useState<PortfolioOrganization>(
+    () => emptyPortfolioOrganization()
+  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const userId = auth.currentUser?.uid;
 
   useEffect(() => {
     let active = true;
+    setOrganization(emptyPortfolioOrganization());
+    setError(false);
+    setLoading(true);
+    const unsubscribeOrganization = userId
+      ? onSnapshot(
+          doc(db, "portfolioSettings", userId),
+          (snapshot) => {
+            if (active) {
+              setOrganization(parsePortfolioOrganization(snapshot.data()));
+            }
+          },
+          (loadError) => {
+            console.error(
+              "Could not load portfolio folders for the desktop widget:",
+              loadError
+            );
+            if (active) setError(true);
+          }
+        )
+      : undefined;
     const loadProjects = async () => {
       if (!userId) {
         setEntries([]);
@@ -1152,6 +1190,7 @@ function ProjectsWidget({
     void loadProjects();
     return () => {
       active = false;
+      unsubscribeOrganization?.();
     };
   }, [userId]);
 
@@ -1163,6 +1202,11 @@ function ProjectsWidget({
       entry.title
     );
   };
+  const entriesInFolder = (folderId: string) =>
+    entries.filter((entry) => (
+      (organization.assignments[portfolioWorkKey(entry.kind, entry.id)] || "") ===
+      folderId
+    ));
 
   return (
     <Content>
@@ -1171,18 +1215,55 @@ function ProjectsWidget({
         <Muted>{t("widgets.loading")}</Muted>
       ) : error ? (
         <ErrorText role="alert">{t("widgets.loadError")}</ErrorText>
-      ) : entries.length === 0 ? (
+      ) : entries.length === 0 && organization.folders.length === 0 ? (
         <Muted>{t("widgets.noProjects")}</Muted>
       ) : (
         <EntryList>
-          {entries.map((entry) => (
-            <EntryButton key={`${entry.kind}-${entry.id}`} onClick={() => openEntry(entry)}>
-              <EntryName>{entry.title}</EntryName>
-              <EntryKind>
-                {entry.kind === "notebook" ? t("widgets.notebook") : t("widgets.localProblem")}
-              </EntryKind>
-            </EntryButton>
-          ))}
+          {organization.folders.map((folder) => {
+            const folderEntries = entriesInFolder(folder.id);
+            return (
+              <div key={folder.id}>
+                <ProjectFolderHeading>{`📁 ${folder.name}`}</ProjectFolderHeading>
+                {folderEntries.length > 0 ? (
+                  folderEntries.map((entry) => (
+                    <EntryButton
+                      key={`${entry.kind}-${entry.id}`}
+                      onClick={() => openEntry(entry)}
+                    >
+                      <EntryName>{entry.title}</EntryName>
+                      <EntryKind>
+                        {entry.kind === "notebook"
+                          ? t("widgets.notebook")
+                          : t("widgets.localProblem")}
+                      </EntryKind>
+                    </EntryButton>
+                  ))
+                ) : (
+                  <Muted>{t("portfolio.emptyFolder")}</Muted>
+                )}
+              </div>
+            );
+          })}
+          <div>
+            <ProjectFolderHeading>{`📁 ${t("portfolio.unfiled")}`}</ProjectFolderHeading>
+            {entriesInFolder("").length > 0 ? (
+              entriesInFolder("").map((entry) => (
+                <EntryButton
+                  key={`${entry.kind}-${entry.id}`}
+                  onClick={() => openEntry(entry)}
+                >
+                  <EntryName>{entry.title}</EntryName>
+                  <EntryKind>
+                    {entry.kind === "notebook"
+                      ? t("widgets.notebook")
+                      : t("widgets.localProblem")}
+                  </EntryKind>
+                </EntryButton>
+              ))
+            ) : (
+              <Muted>{t("portfolio.emptyFolder")}</Muted>
+            )}
+          </div>
         </EntryList>
       )}
     </Content>
