@@ -9,6 +9,7 @@ import { db } from "../firebase";
 export type PortfolioFolder = {
   id: string;
   name: string;
+  color?: string;
 };
 
 export type PortfolioOrganization = {
@@ -20,6 +21,12 @@ const PORTFOLIO_SETTINGS_COLLECTION = "portfolioSettings";
 
 export function emptyPortfolioOrganization(): PortfolioOrganization {
   return { folders: [], assignments: {} };
+}
+
+function portfolioFolderColor(value: unknown) {
+  if (typeof value !== "string") return undefined;
+  const color = value.trim();
+  return /^#(?:[0-9a-f]{6})$/i.test(color) ? color.toLowerCase() : undefined;
 }
 
 export function portfolioWorkKey(
@@ -56,7 +63,8 @@ export function parsePortfolioOrganization(value: unknown): PortfolioOrganizatio
       }
       folderIds.add(id);
       folderNames.add(normalizedName);
-      folders.push({ id, name });
+      const color = portfolioFolderColor(folder.color);
+      folders.push(color ? { id, name, color } : { id, name });
     });
   }
 

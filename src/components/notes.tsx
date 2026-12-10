@@ -48,6 +48,7 @@ import {
   parseFlashcards,
   type Flashcard,
   type ListItem,
+  type PortfolioItemKind,
   type PortfolioKind,
 } from "./portfolio-body";
 import FlashcardEditor from "./flashcard-editor";
@@ -71,7 +72,6 @@ import { addDeletedWork, type DeletedNotebookPayload } from "../game/deleted-wor
 import RestoreDeletedWork from "./restore-deleted-work";
 import { DROPDOWN_CLOSE_DELAY_MS } from "../game/dropdown";
 import ResourceShareDialog from "./resource-share-dialog";
-import { projectAccent } from "../game/project-accent";
 import {
   loadVisibleSharedProjects,
   rememberSharedProject,
@@ -119,6 +119,7 @@ type PortfolioEntry = {
   id: string;
   title: string;
   kind: "notebook" | "localProblem";
+  itemKind: PortfolioItemKind;
 };
 
 function readNotice(data: {
@@ -393,12 +394,27 @@ const PortfolioSelect = styled.select`
   font-size: 13px;
 `;
 
-const PortfolioFolderHeading = styled.li`
+const PortfolioFolderHeading = styled.li<{ $accent?: string }>`
+  display: flex;
+  align-items: center;
+  gap: 10px;
   padding: 9px 14px;
   border-bottom: 1px solid #394a59;
+  border-left: 4px solid ${({ $accent }) => $accent || "transparent"};
   color: #a9c5df;
   font-size: 15px;
   font-weight: 700;
+`;
+
+const FolderColorInput = styled.input`
+  width: 28px;
+  height: 22px;
+  margin-left: auto;
+  padding: 0;
+  border: 1px solid #3a4a59;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
 `;
 
 const PortfolioWorkRow = styled(ProjectListItem)<{ $accent?: string }>`
@@ -1016,6 +1032,16 @@ export default function Notes() {
     if (folderId) assignments[key] = folderId;
     else delete assignments[key];
     await persistPortfolioOrganization({ ...current, assignments });
+  };
+
+  const setPortfolioFolderColor = async (folderId: string, color: string) => {
+    const current = portfolioOrganizationRef.current;
+    const folders = current.folders.map((folder) => {
+      if (folder.id !== folderId) return folder;
+      if (!color) return { id: folder.id, name: folder.name };
+      return { ...folder, color };
+    });
+    await persistPortfolioOrganization({ ...current, folders });
   };
 
   useEffect(() => {
@@ -1953,11 +1979,13 @@ export default function Notes() {
         id: notebook.id,
         title: notebook.title || "(Untitled)",
         kind: "notebook" as const,
+        itemKind: asPortfolioKind(notebook.kind),
       })),
     ...localProblems.map((problem) => ({
       id: problem.id,
       title: problem.title,
       kind: "localProblem" as const,
+      itemKind: "localProblem" as const,
     })),
   ];
   const exportFormats: ProjectExportFormat[] =
@@ -2021,22 +2049,31 @@ export default function Notes() {
           {
             id: "",
             name: t("portfolio.unfiled"),
+            color: undefined,
             entries: entriesInFolder(""),
           },
         ]
       : portfolioFolderFilter === "unfiled"
-        ? [{ id: "", name: t("portfolio.unfiled"), entries: entriesInFolder("") }]
+        ? [{ id: "", name: t("portfolio.unfiled"), color: undefined, entries: entriesInFolder("") }]
         : portfolioOrganization.folders
             .filter((folder) => folder.id === portfolioFolderFilter)
             .map((folder) => ({ ...folder, entries: entriesInFolder(folder.id) }));
 
+  const portfolioEntryColor = (entry: PortfolioEntry) => {
+    const folderId =
+      portfolioOrganization.assignments[portfolioWorkKey(entry.kind, entry.id)] || "";
+    const folder = portfolioOrganization.folders.find((item) => item.id === folderId);
+    return folder?.color || PORTFOLIO_COLORS[entry.itemKind];
+  };
+
   const renderPortfolioEntry = (entry: PortfolioEntry) => {
     const folderId =
       portfolioOrganization.assignments[portfolioWorkKey(entry.kind, entry.id)] || "";
+    const accent = portfolioEntryColor(entry);
     return (
       <PortfolioWorkRow
         key={`${entry.kind}-${entry.id}`}
-        $accent={projectAccent(`${entry.kind === "localProblem" ? "localProblems" : "notebooks"}:${entry.id}`)}
+        $accent={accent}
       >
         <ProjectTitleClickable
           onClick={async () => {
@@ -2058,7 +2095,7 @@ export default function Notes() {
             navigate(`/notes/${notebook.id}`);
           }}
         >
-          <KindBadge $color={projectAccent(`${entry.kind === "localProblem" ? "localProblems" : "notebooks"}:${entry.id}`)}>
+          <KindBadge $color={accent}>
             {entry.kind === "notebook"
               ? t(kindLabelKey(asPortfolioKind(notebooks.find((item) => item.id === entry.id)?.kind)))
               : t("title.localProblem")}
@@ -2676,8 +2713,34 @@ export default function Notes() {
                   <ProjectListItem>{t("portfolio.empty")}</ProjectListItem>
                 ) : portfolioOrganizationReady ? (
                   portfolioFolderGroups.flatMap((group) => [
-                    <PortfolioFolderHeading key={`folder-${group.id || "unfiled"}`}>
-                      {`📁 ${group.name} (${group.entries.length})`}
+                    <PortfolioFolderHeading
+                      key={`folder-${group.id || "unfiled"}`}
+                      $accent={group.color}
+                    >
+                      <span>{`📁 ${group.name} (${group.entries.length})`}</span>
+                      {group.id ? (
+                        <>
+                          <FolderColorInput
+                            type="color"
+                            value={group.color || "#1d9bf0"}
+                            aria-label={t("portfolio.folderColor")}
+                            title={t("portfolio.folderColor")}
+                            disabled={portfolioOrganizationSaving}
+                            onChange={(event) => {
+                              void setPortfolioFolderColor(group.id, event.target.value);
+                            }}
+                          />
+                          {group.color ? (
+                            <Button
+                              type="button"
+                              disabled={portfolioOrganizationSaving}
+                              onClick={() => void setPortfolioFolderColor(group.id, "")}
+                            >
+                              {t("portfolio.clearFolderColor")}
+                            </Button>
+                          ) : null}
+                        </>
+                      ) : null}
                     </PortfolioFolderHeading>,
                     ...(group.entries.length > 0
                       ? group.entries.map(renderPortfolioEntry)
@@ -2704,7 +2767,7 @@ export default function Notes() {
                   sharedProjects.map((project) => (
                     <PortfolioWorkRow
                       key={`${project.collection}-${project.id}`}
-                      $accent={projectAccent(`${project.collection}:${project.id}`)}
+                      $accent={PORTFOLIO_COLORS[project.kind]}
                     >
                       <ProjectTitleClickable
                         onClick={async () => {
@@ -2717,7 +2780,7 @@ export default function Notes() {
                           navigate(`/notes/${project.id}`);
                         }}
                       >
-                        <KindBadge $color={projectAccent(`${project.collection}:${project.id}`)}>
+                        <KindBadge $color={PORTFOLIO_COLORS[project.kind]}>
                           {project.kind === "localProblem"
                             ? t("title.localProblem")
                             : t(kindLabelKey(project.kind))}
