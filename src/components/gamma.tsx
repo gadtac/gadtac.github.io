@@ -45,6 +45,7 @@ type GammaData = {
   category: string;
   ownerUID: string;
   ownerNickname: string;
+  official?: boolean;
 };
 
 type NamedItem = {
@@ -76,6 +77,34 @@ const Page = styled.main`
 const Back = styled(Link)`
   color: #1d9bf0;
   text-decoration: none;
+`;
+
+const TitleRow = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+`;
+
+const OfficialBadge = styled.span`
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #3a3112;
+  color: #f5c518;
+  font-size: 12px;
+  font-weight: 800;
+`;
+
+const OfficialButton = styled.button`
+  border: 1px solid #6a5a20;
+  border-radius: 999px;
+  padding: 4px 10px;
+  background: #1a1a1a;
+  color: #e6d7a2;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
 `;
 
 const Title = styled.h1`
@@ -343,6 +372,21 @@ export default function Gamma() {
   const [actionError, setActionError] = useState("");
   const [activities, setActivities] = useState<GammaActivity[]>([]);
   const user = auth.currentUser;
+  const [viewerIsAdmin, setViewerIsAdmin] = useState(false);
+
+  useEffect(() => {
+    const current = auth.currentUser;
+    if (!current) return;
+    let alive = true;
+    void getUserDocument(current.uid).then((profile) => {
+      const data = profile?.data();
+      if (!alive) return;
+      setViewerIsAdmin(data?.isAdmin === true || data?.nickname === "goto");
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!gammaId) return;
@@ -606,7 +650,24 @@ export default function Gamma() {
       <SideMenu />
       <Page>
         <Back to="/gammas">← All Gammas</Back>
-        <Title>{gamma.name}</Title>
+        <TitleRow>
+          <Title>{gamma.name}</Title>
+          {gamma.official ? <OfficialBadge>Official</OfficialBadge> : null}
+          {viewerIsAdmin && gammaId ? (
+            <OfficialButton
+              type="button"
+              onClick={() =>
+                void runAction(async () => {
+                  const official = !gamma.official;
+                  await updateDoc(doc(db, "gammas", gammaId), { official });
+                  setGamma({ ...gamma, official });
+                })
+              }
+            >
+              {gamma.official ? "Remove official mark" : "Mark as official"}
+            </OfficialButton>
+          ) : null}
+        </TitleRow>
         <Meta>
           <MetaCluster>
             {categoryTypeLabel(gamma.categoryType)} · {gamma.category}

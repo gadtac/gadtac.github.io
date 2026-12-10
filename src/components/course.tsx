@@ -28,6 +28,7 @@ import {
 import { syncCourseItemAccess } from "../game/course-item-access";
 import { RatedNickname } from "./rated-nickname";
 import SideMenu from "./sidemenu";
+import CourseDiscussion from "./course-discussion";
 
 const Page = styled.main`
   width: min(1180px, calc(100% - 32px));
@@ -534,6 +535,7 @@ export default function CoursePage() {
             </Panel>
           </Layout>
         )}
+        <CourseDiscussion courseId={course.id} />
       </Page>
     </>
   );

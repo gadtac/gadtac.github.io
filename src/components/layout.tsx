@@ -288,6 +288,7 @@ export default function Layout() {
       "zh-CN": "zh-CN",
       "zh-TW": "zh-TW",
       ko: "ko-KR",
+      "ko-HJ": "ko-KR",
       ja: "ja-JP",
     }[language];
     return new Intl.DateTimeFormat(locale, {

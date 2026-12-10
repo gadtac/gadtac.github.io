@@ -16,6 +16,7 @@ import {
 import { auth, db } from "../firebase";
 import SideMenu from "./sidemenu";
 import { getUserDocument } from "../user-document";
+import { recordUserComment } from "../game/user-progress";
 import { isBanned, type GammaPerson } from "../game/gammas";
 import { NameWithRole } from "./gamma-roles";
 import { joinGamma, loadPeople } from "../game/gamma-people";
@@ -409,6 +410,7 @@ export default function GammaChat() {
         timestamp: new Date().toISOString(),
       }
     );
+    await recordUserComment(user.uid).catch((error) => console.error(error));
     setCommentText("");
   };
 

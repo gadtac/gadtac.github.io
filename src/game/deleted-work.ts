@@ -10,6 +10,8 @@ import {
 import { db } from "../firebase";
 import {
   asPortfolioKind,
+  parseFlashcards,
+  type Flashcard,
   type ListItem,
   type PortfolioKind,
 } from "../components/portfolio-body";
@@ -28,6 +30,7 @@ export type DeletedNotebookPayload = {
   pages: string[];
   items: ListItem[];
   grid: string;
+  cards?: Flashcard[];
   context: string;
   authors: string[];
   owner: string;
@@ -50,7 +53,13 @@ function col(uid: string) {
 
 function parseItem(id: string, data: Record<string, unknown>): DeletedWork | null {
   const kind = data.kind;
-  if (kind !== "notebook" && kind !== "list" && kind !== "spreadsheet" && kind !== "notebook-page") {
+  if (
+    kind !== "notebook" &&
+    kind !== "list" &&
+    kind !== "spreadsheet" &&
+    kind !== "flashcard" &&
+    kind !== "notebook-page"
+  ) {
     return null;
   }
   const deletedAt = typeof data.deletedAt === "number" ? data.deletedAt : 0;
@@ -70,6 +79,7 @@ function parseItem(id: string, data: Record<string, unknown>): DeletedWork | nul
           typeof rawPayload.grid === "string"
             ? rawPayload.grid
             : serializeSpreadsheetGrid(parseSpreadsheetGrid(rawPayload.grid)),
+        cards: parseFlashcards(rawPayload.cards),
         context: typeof rawPayload.context === "string" ? rawPayload.context : "",
         authors: Array.isArray(rawPayload.authors)
           ? rawPayload.authors.filter((author): author is string => typeof author === "string")

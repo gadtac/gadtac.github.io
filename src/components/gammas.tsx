@@ -4,12 +4,11 @@ import styled from "styled-components";
 import { addDoc, collection, getDocs, setDoc } from "firebase/firestore";
 import { personRef } from "../game/gamma-people";
 import { auth, db } from "../firebase";
+import { useLanguage } from "../language";
 import SideMenu from "./sidemenu";
 import { getUserDocument } from "../user-document";
 import {
   CATEGORY_TYPES,
-  STUDY_VS_STUDYING_NOTICE,
-  categoryTypeLabel,
   suggestionsFor,
   type CategoryType,
 } from "../game/gammas";
@@ -24,6 +23,7 @@ type Gamma = {
   forumCount: number;
   chatCount: number;
   createdAt: string;
+  official: boolean;
 };
 
 const Page = styled.main`
@@ -72,11 +72,187 @@ const NoticeBody = styled.p`
   font-size: 14px;
 `;
 
-const Filters = styled.div`
+const SearchRow = styled.div`
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  align-items: center;
+  gap: 10px;
   margin-bottom: 16px;
+`;
+
+const SearchInput = styled.input`
+  flex: 1;
+  min-width: 180px;
+  width: auto;
+  padding: 10px 12px;
+  border: 1px solid #3a3a3a;
+  border-radius: 10px;
+  background: #0c0c0c;
+  color: white;
+  font: inherit;
+  box-sizing: border-box;
+`;
+
+const FilterAnchor = styled.div`
+  position: relative;
+  z-index: 40;
+`;
+
+const FilterButton = styled.button`
+  min-height: 42px;
+  padding: 0 14px;
+  color: #e8edf2;
+  background: #242a30;
+  border: 1px solid #4a5661;
+  border-radius: 8px;
+  font: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+`;
+
+const FilterPopup = styled.div`
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 40;
+  display: grid;
+  gap: 14px;
+  width: min(380px, calc(100vw - 32px));
+  max-height: min(70vh, 520px);
+  overflow: auto;
+  padding: 14px;
+  background: #151b22;
+  border: 1px solid #3a4a5c;
+  border-radius: 12px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+`;
+
+const FilterSection = styled.section`
+  display: grid;
+  gap: 6px;
+`;
+
+const FilterHeading = styled.h2`
+  margin: 0;
+  color: #fff;
+  font-size: 14px;
+`;
+
+const FilterHint = styled.p`
+  margin: 0;
+  color: #9eacba;
+  font-size: 12px;
+  line-height: 1.4;
+`;
+
+const KeywordRow = styled.div`
+  display: flex;
+  align-items: center;
+  gap: 6px;
+`;
+
+const KeywordCaption = styled.span`
+  flex: none;
+  color: #d7e4ef;
+  font-size: 13px;
+  font-weight: 700;
+`;
+
+const KeywordInput = styled.input`
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid #3a4a59;
+  border-radius: 8px;
+  background: #0e141b;
+  color: #fff;
+  font: inherit;
+`;
+
+const AddKeyword = styled.button`
+  flex: none;
+  padding: 0 10px;
+  border: 1px solid #3a4a59;
+  border-radius: 8px;
+  background: #243746;
+  color: #fff;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+`;
+
+const KeywordList = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+`;
+
+const KeywordChip = styled.button`
+  border: 1px solid #3a4a59;
+  border-radius: 999px;
+  padding: 4px 8px;
+  background: #1d3a52;
+  color: #fff;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+`;
+
+const SuggestionChip = styled.button`
+  border: 1px solid #3a4a59;
+  border-radius: 999px;
+  padding: 4px 10px;
+  background: #121820;
+  color: #d7e8f5;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+
+  &:hover {
+    border-color: #1d9bf0;
+    color: #fff;
+  }
+`;
+
+const FilterLabel = styled.label`
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #e8edf2;
+  font-size: 14px;
+`;
+
+const OfficialBadge = styled.span`
+  display: inline-block;
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #3a3112;
+  color: #f5c518;
+  font-size: 12px;
+  font-weight: 800;
+  vertical-align: middle;
+`;
+
+const CardTitle = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+`;
+
+const Purpose = styled.div`
+  margin-top: 8px;
+  color: #f2f6fa;
+  font-size: 16px;
+  font-weight: 700;
+`;
+
+const PurposeKind = styled.div`
+  margin-top: 2px;
+  color: #9eacba;
+  font-size: 12px;
+  font-weight: 600;
 `;
 
 const Chip = styled.button<{ $active?: boolean }>`
@@ -209,8 +385,27 @@ const SuggestionRow = styled.div`
 
 export default function Gammas() {
   const navigate = useNavigate();
+  const { t } = useLanguage();
+  const headingFor = (id: CategoryType) =>
+    id === "objective" ? t("gammas.objectives") : id === "affiliation" ? t("gammas.affiliation") : t("gammas.classification");
+  const labelFor = (id: CategoryType) =>
+    id === "objective" ? t("gammas.objective") : id === "affiliation" ? t("gammas.affiliation") : t("gammas.classification");
+  const hintFor = (id: CategoryType) =>
+    id === "objective" ? t("gammas.objectiveHint") : id === "affiliation" ? t("gammas.affiliationHint") : t("gammas.classificationHint");
   const [gammas, setGammas] = useState<Gamma[]>([]);
-  const [filter, setFilter] = useState<CategoryType | "all">("all");
+  const [queryText, setQueryText] = useState("");
+  const [keywords, setKeywords] = useState<Record<CategoryType, string[]>>({
+    classification: [],
+    objective: [],
+    affiliation: [],
+  });
+  const [keywordDraft, setKeywordDraft] = useState<Record<CategoryType, string>>({
+    classification: "",
+    objective: "",
+    affiliation: "",
+  });
+  const [officialOnly, setOfficialOnly] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [categoryType, setCategoryType] = useState<CategoryType>("classification");
@@ -219,6 +414,8 @@ export default function Gammas() {
   const [busy, setBusy] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [showStudyNotice, setShowStudyNotice] = useState(false);
+  const [officialGamma, setOfficialGamma] = useState(false);
+  const [isAdmin, setIsAdmin] = useState(false);
 
   useEffect(() => {
     const load = async () => {
@@ -237,6 +434,7 @@ export default function Gammas() {
               forumCount: data.forumCount || 0,
               chatCount: data.chatCount || 0,
               createdAt: data.createdAt || "",
+              official: data.official === true,
             };
           })
           .sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)))
@@ -258,10 +456,78 @@ export default function Gammas() {
     return () => window.removeEventListener("keydown", onKey);
   }, [createOpen, busy]);
 
-  const visible = useMemo(
-    () => (filter === "all" ? gammas : gammas.filter((gamma) => gamma.categoryType === filter)),
-    [filter, gammas]
-  );
+  useEffect(() => {
+    if (!filtersOpen) return;
+    const onDown = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("[data-gamma-filters]")) return;
+      setFiltersOpen(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [filtersOpen]);
+
+  useEffect(() => {
+    const user = auth.currentUser;
+    if (!user) return;
+    let alive = true;
+    void getUserDocument(user.uid).then((profile) => {
+      const data = profile?.data();
+      if (!alive) return;
+      setIsAdmin(data?.isAdmin === true || data?.nickname === "goto");
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const keywordCount = CATEGORY_TYPES.reduce((count, type) => count + keywords[type.id].length, 0);
+  const activeFilterCount = keywordCount + (officialOnly ? 1 : 0);
+
+  const visible = useMemo(() => {
+    const needle = queryText.trim().toLowerCase();
+    const activeTypes = CATEGORY_TYPES.filter((type) => keywords[type.id].length > 0);
+    return gammas.filter((gamma) => {
+      if (officialOnly && !gamma.official) return false;
+      if (activeTypes.length > 0) {
+        const type = activeTypes.find((entry) => entry.id === gamma.categoryType);
+        if (!type) return false;
+        const category = gamma.category.toLowerCase();
+        const matched = keywords[type.id].some((word) => category.includes(word.toLowerCase()));
+        if (!matched) return false;
+      }
+      if (!needle) return true;
+      const haystack = [
+        gamma.name,
+        gamma.description,
+        gamma.category,
+        gamma.ownerNickname,
+        labelFor(gamma.categoryType),
+        CATEGORY_TYPES.find((type) => type.id === gamma.categoryType)?.label ?? "",
+      ]
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(needle);
+    });
+  }, [gammas, keywords, officialOnly, queryText, t]);
+
+  const addKeyword = (type: CategoryType, raw = keywordDraft[type]) => {
+    const word = raw.trim().replace(/\s+/g, " ");
+    if (!word) return;
+    setKeywords((current) => {
+      const existing = current[type];
+      if (existing.some((entry) => entry.toLowerCase() === word.toLowerCase())) return current;
+      return { ...current, [type]: [...existing, word] };
+    });
+    setKeywordDraft((current) => ({ ...current, [type]: "" }));
+  };
+
+  const removeKeyword = (type: CategoryType, word: string) => {
+    setKeywords((current) => ({
+      ...current,
+      [type]: current[type].filter((entry) => entry !== word),
+    }));
+  };
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -272,7 +538,7 @@ export default function Gammas() {
       return;
     }
     if (!name.trim() || !category.trim()) {
-      setError("A Gamma needs a name and a category.");
+      setError(t("gammas.needName"));
       return;
     }
 
@@ -281,7 +547,7 @@ export default function Gammas() {
       const profile = await getUserDocument(user.uid);
       const nickname = profile?.data()?.nickname;
       if (!nickname) {
-        setError("Set a nickname before creating a Gamma.");
+        setError(t("gammas.needNickname"));
         return;
       }
 
@@ -292,6 +558,7 @@ export default function Gammas() {
         category: category.trim(),
         ownerUID: user.uid,
         ownerNickname: nickname,
+        official: isAdmin && officialGamma,
         createdAt: new Date().toISOString(),
         forumCount: 0,
         chatCount: 0,
@@ -306,7 +573,7 @@ export default function Gammas() {
       navigate(`/gammas/${created.id}`);
     } catch (submitError) {
       console.error("Error creating gamma:", submitError);
-      setError("Could not create this Gamma.");
+      setError(t("gammas.couldNotCreate"));
     } finally {
       setBusy(false);
     }
@@ -317,7 +584,7 @@ export default function Gammas() {
       <SideMenu />
       <Page>
         <TitleRow>
-          <Title>Gammas</Title>
+          <Title>{t("gammas.title")}</Title>
           <Button
             type="button"
             onClick={() => {
@@ -325,38 +592,121 @@ export default function Gammas() {
               setCreateOpen(true);
             }}
           >
-            Create Gamma
+            {t("gammas.create")}
           </Button>
         </TitleRow>
         <Lead>
-          Gammas are user-made communities, like a forum board or a subreddit. Each Gamma has one
-          category, then as many forums and chats as the community needs.
+          {t("gammas.lead")}
         </Lead>
 
-        <Filters>
-          <Chip $active={filter === "all"} onClick={() => setFilter("all")}>
-            All
-          </Chip>
-          {CATEGORY_TYPES.map((type) => (
-            <Chip
-              key={type.id}
-              $active={filter === type.id}
-              onClick={() => setFilter(type.id)}
+        <SearchRow>
+          <SearchInput
+            type="search"
+            value={queryText}
+            placeholder={t("gammas.search")}
+            aria-label={t("gammas.search")}
+            onChange={(event) => setQueryText(event.target.value)}
+          />
+          <FilterAnchor data-gamma-filters>
+            <FilterButton
+              type="button"
+              aria-expanded={filtersOpen}
+              onClick={() => setFiltersOpen((open) => !open)}
             >
-              {type.label}
-            </Chip>
-          ))}
-        </Filters>
+              {t("gammas.filters")}{activeFilterCount ? ` (${activeFilterCount})` : ""}
+            </FilterButton>
+            {filtersOpen && (
+              <FilterPopup>
+                {CATEGORY_TYPES.map((type) => {
+                  const draft = keywordDraft[type.id];
+                  const known = [
+                    ...suggestionsFor(type.id),
+                    ...gammas
+                      .filter((gamma) => gamma.categoryType === type.id)
+                      .map((gamma) => gamma.category),
+                  ];
+                  const options = [...new Set(known.map((entry) => entry.trim()).filter(Boolean))]
+                    .filter((entry) => !keywords[type.id].some((word) => word.toLowerCase() === entry.toLowerCase()))
+                    .filter((entry) => !draft.trim() || entry.toLowerCase().includes(draft.trim().toLowerCase()));
+                  return (
+                    <FilterSection key={type.id}>
+                      <FilterHeading>{headingFor(type.id)}</FilterHeading>
+                      <FilterHint>{hintFor(type.id)}</FilterHint>
+                      <KeywordList>
+                        {keywords[type.id].map((word) => (
+                          <KeywordChip
+                            key={word}
+                            type="button"
+                            onClick={() => removeKeyword(type.id, word)}
+                          >
+                            {word} ×
+                          </KeywordChip>
+                        ))}
+                      </KeywordList>
+                      <KeywordRow>
+                        <KeywordCaption>{t("gammas.addKeyword")}</KeywordCaption>
+                        <KeywordInput
+                          value={draft}
+                          placeholder={suggestionsFor(type.id)[0] || t("gammas.keywordPlaceholder")}
+                          aria-label={`${headingFor(type.id)}: ${t("gammas.addKeyword")}`}
+                          onChange={(event) =>
+                            setKeywordDraft((current) => ({ ...current, [type.id]: event.target.value }))
+                          }
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter") {
+                              event.preventDefault();
+                              addKeyword(type.id);
+                            }
+                          }}
+                        />
+                        <AddKeyword type="button" onClick={() => addKeyword(type.id)}>
+                          {t("gammas.add")}
+                        </AddKeyword>
+                      </KeywordRow>
+                      {options.length > 0 && (
+                        <KeywordList>
+                          {options.map((option) => (
+                            <SuggestionChip
+                              key={option}
+                              type="button"
+                              onClick={() => addKeyword(type.id, option)}
+                            >
+                              {option}
+                            </SuggestionChip>
+                          ))}
+                        </KeywordList>
+                      )}
+                    </FilterSection>
+                  );
+                })}
+                <FilterLabel>
+                  <input
+                    type="checkbox"
+                    checked={officialOnly}
+                    onChange={(event) => setOfficialOnly(event.target.checked)}
+                  />
+                  {t("gammas.onlyOfficial")}
+                </FilterLabel>
+              </FilterPopup>
+            )}
+          </FilterAnchor>
+        </SearchRow>
 
         <Grid>
-          {visible.length === 0 && <CardMeta>No Gammas in this category yet.</CardMeta>}
+          {visible.length === 0 && <CardMeta>{t("gammas.noMatches")}</CardMeta>}
           {visible.map((gamma) => (
             <Card key={gamma.id} to={`/gammas/${gamma.id}`}>
-              <strong>{gamma.name}</strong>
+              <CardTitle>
+                <strong>{gamma.name}</strong>
+                {gamma.official ? <OfficialBadge>{t("gammas.official")}</OfficialBadge> : null}
+              </CardTitle>
+              <Purpose>{gamma.category || t("gammas.noCategory")}</Purpose>
+              <PurposeKind title={hintFor(gamma.categoryType)}>
+                {labelFor(gamma.categoryType)}
+              </PurposeKind>
               <CardMeta>
-                {categoryTypeLabel(gamma.categoryType)} · {gamma.category} · {gamma.forumCount}{" "}
-                forums · {gamma.chatCount} chats
-                {gamma.ownerNickname ? ` · by ${gamma.ownerNickname}` : ""}
+                {t("gammas.forumsChats", { forums: gamma.forumCount, chats: gamma.chatCount })}
+                {gamma.ownerNickname ? ` · ${t("gammas.by", { name: gamma.ownerNickname })}` : ""}
               </CardMeta>
               {gamma.description && <CardMeta>{gamma.description}</CardMeta>}
             </Card>
@@ -374,21 +724,21 @@ export default function Gammas() {
           >
             <ModalContent onClick={(event) => event.stopPropagation()}>
               <Form onSubmit={handleSubmit}>
-                <strong>Create a Gamma</strong>
+                <strong>{t("gammas.createTitle")}</strong>
                 <Field>
-                  Name
+                  {t("gammas.name")}
                   <Input value={name} onChange={(event) => setName(event.target.value)} required />
                 </Field>
                 <Field>
-                  Description
+                  {t("gammas.description")}
                   <TextArea
                     value={description}
                     onChange={(event) => setDescription(event.target.value)}
-                    placeholder="What is this community for?"
+                    placeholder={t("gammas.descriptionPlaceholder")}
                   />
                 </Field>
                 <Field>
-                  Category type
+                  {t("gammas.categoryType")}
                   <SuggestionRow>
                     {CATEGORY_TYPES.map((type) => (
                       <Chip
@@ -402,14 +752,14 @@ export default function Gammas() {
                           setShowStudyNotice(false);
                         }}
                       >
-                        {type.label}
+                        {labelFor(type.id)}
                       </Chip>
                     ))}
                   </SuggestionRow>
-                  <CardMeta>{CATEGORY_TYPES.find((type) => type.id === categoryType)?.hint}</CardMeta>
+                  <CardMeta>{hintFor(categoryType)}</CardMeta>
                 </Field>
                 <Field>
-                  Category
+                  {t("gammas.category")}
                   <Input
                     value={category}
                     onChange={(event) => {
@@ -418,8 +768,8 @@ export default function Gammas() {
                     }}
                     placeholder={
                       categoryType === "affiliation"
-                        ? "Seoul National University, Gyeonggibuk Science High School..."
-                        : "Choose or write a category"
+                        ? t("gammas.affiliationPlaceholder")
+                        : t("gammas.chooseCategory")
                     }
                     required
                   />
@@ -444,16 +794,26 @@ export default function Gammas() {
                     </SuggestionRow>
                   )}
                 </Field>
+                {isAdmin && (
+                  <FilterLabel>
+                    <input
+                      type="checkbox"
+                      checked={officialGamma}
+                      onChange={(event) => setOfficialGamma(event.target.checked)}
+                    />
+                    {t("gammas.officialGamma")}
+                  </FilterLabel>
+                )}
                 {showStudyNotice && categoryType === "objective" && (
                   <Notice>
-                    <NoticeTitle>{STUDY_VS_STUDYING_NOTICE.title}</NoticeTitle>
-                    <NoticeBody>{STUDY_VS_STUDYING_NOTICE.body}</NoticeBody>
+                    <NoticeTitle>{t("gammas.studyTitle")}</NoticeTitle>
+                    <NoticeBody>{t("gammas.studyBody")}</NoticeBody>
                   </Notice>
                 )}
                 {error && <Error>{error}</Error>}
                 <ModalActions>
                   <Button type="submit" disabled={busy}>
-                    {busy ? "Creating..." : "Create Gamma"}
+                    {busy ? t("gammas.creating") : t("gammas.create")}
                   </Button>
                   <GhostButton
                     type="button"
@@ -463,7 +823,7 @@ export default function Gammas() {
                       setShowStudyNotice(false);
                     }}
                   >
-                    Cancel
+                    {t("editor.cancel")}
                   </GhostButton>
                 </ModalActions>
               </Form>

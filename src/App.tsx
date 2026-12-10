@@ -22,6 +22,7 @@ import ProtectedRoute from "./components/protected-route";
 import Bonfire from "./components/bonfire";
 import AcceptFriendRequest from "./components/accept-friend-request";
 import Profile from "./components/profile";
+import BadgesPage from "./components/badges";
 import Problems from "./components/problems";
 import MyPreprintsPage from "./components/mypreprints";
 import GadtacGlobal from "./components/gadtac-global";
@@ -33,6 +34,7 @@ import Monoids from "./components/monoid";
 import ViewProblem from "./components/view-local-problem";
 import LocalProblemCommunity from "./components/local-problem-community";
 import Notes from "./components/notes";
+import LocalAssistant from "./components/local-assistant";
 import Contests from "./components/contests";
 import ContestPage from "./components/contest";
 import RegisterContest from "./components/register-contest";
@@ -156,6 +158,7 @@ const router = createBrowserRouter([
   { path: "/notes/:projectId", element: protectedPage(<Notes />) },
   { path: "/dev/tools/code_printer", element: protectedPage(<CodePrinter />) },
   { path: "/notes", element: protectedPage(<Notes />) },
+  { path: "/assistant", element: protectedPage(<LocalAssistant />) },
   { path: "/login", element: withFooter(<Login />) },
   { path: "/create-account", element: withFooter(<CreateAccount />) },
   { path: "/privacy-policy", element: withFooter(<PrivacyPolicy />) },
@@ -185,6 +188,8 @@ const router = createBrowserRouter([
   },
   { path: "/profile/:uid", element: protectedPage(<Profile />) },
   { path: "/profile", element: protectedPage(<Profile />) },
+  { path: "/badges/:uid", element: protectedPage(<BadgesPage />) },
+  { path: "/badges", element: protectedPage(<BadgesPage />) },
   { path: "/settings", element: protectedPage(<Settings />) },
   { path: "/gadtac-global", element: protectedPage(<GadtacGlobal />) },
   { path: "/gammas", element: protectedPage(<Gammas />) },

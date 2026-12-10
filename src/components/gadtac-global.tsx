@@ -21,6 +21,7 @@ import { parseAttachments } from "../game/attachments";
 import { AttachmentList } from "./attachments";
 import { SciCount } from "./sci-count";
 import { RatedNickname } from "./rated-nickname";
+import { recordUserComment } from "../game/user-progress";
 import { ChatMessageBody } from "./chat-message-body";
 import AttachProblemWidget from "./attach-problem-widget";
 import { appendProblemLink } from "../game/attachable-problems";
@@ -583,6 +584,7 @@ export default function PostEpsilonForm() {
         id: commentRef.id,
       });
       setCommentInputs(prev => ({ ...prev, [epsilonId]: "" }));
+      await recordUserComment(user.uid).catch((error) => console.error(error));
     } catch (error) {
       console.error("Error adding comment:", error);
     }

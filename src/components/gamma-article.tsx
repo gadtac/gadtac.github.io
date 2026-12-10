@@ -22,6 +22,7 @@ import "katex/dist/katex.min.css";
 import { auth, db } from "../firebase";
 import SideMenu from "./sidemenu";
 import { getUserDocument } from "../user-document";
+import { recordUserComment } from "../game/user-progress";
 import { isBanned, isOwner, isStaff, type GammaPerson } from "../game/gammas";
 import { NameWithRole } from "./gamma-roles";
 import { joinGamma, loadPeople } from "../game/gamma-people";
@@ -302,6 +303,7 @@ export default function GammaArticle() {
         timestamp: new Date().toISOString(),
       });
       await updateDoc(postRef, { commentCount: increment(1) });
+      await recordUserComment(current.uid).catch((error) => console.error(error));
       setCommentText("");
     } catch (commentError) {
       console.error(commentError);

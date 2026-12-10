@@ -20,14 +20,12 @@ import {
   claimEditAccess,
   copyText,
   getOrCreateEditToken,
-  grantEditorAccess,
   hasEditAccess,
   listEditors,
-  revokeEditorAccess,
   type SharedEditor,
 } from "../game/edit-share";
-import { findUserDocByIdentifier, userUidFromDoc } from "../game/find-user";
 import { getUserDocument } from "../user-document";
+import GadtacMarkdown from "./gadtac-markdown";
 import GadtacTextEditor, {
   Button,
   DeleteIconButton,
@@ -43,31 +41,43 @@ import {
   ListEditor,
   NotebookPageBar,
   PORTFOLIO_COLORS,
-  PORTFOLIO_LABELS,
   SpreadsheetEditor,
   asPortfolioKind,
   emptyGrid,
   newListItem,
+  parseFlashcards,
+  type Flashcard,
   type ListItem,
   type PortfolioKind,
 } from "./portfolio-body";
+import FlashcardEditor from "./flashcard-editor";
 import {
   EDITOR_RESTORE_PROMPT,
   clearNotesDraft,
+  clearUnsavedProgress,
   isRestorableNotesDraft,
   NOTES_DRAFT_MIN_CONTENT_BYTES,
   NOTES_DRAFT_MIN_EDIT_DURATION_MS,
   notesDraftContentBytes,
+  notesDraftHasContent,
   notesDraftSignature,
   readNotesDraft,
+  readUnsavedProgress,
   writeNotesDraft,
+  writeUnsavedProgress,
   type NotesDraft,
 } from "../game/editor-draft";
 import { addDeletedWork, type DeletedNotebookPayload } from "../game/deleted-work";
 import RestoreDeletedWork from "./restore-deleted-work";
 import { DROPDOWN_CLOSE_DELAY_MS } from "../game/dropdown";
 import ResourceShareDialog from "./resource-share-dialog";
-import AttachProjectWidget, { type AttachableProject } from "./attach-project-widget";
+import { projectAccent } from "../game/project-accent";
+import {
+  loadVisibleSharedProjects,
+  rememberSharedProject,
+  type PortfolioProject,
+} from "../game/shared-projects";
+import AttachProjectWidget from "./attach-project-widget";
 import { useLanguage } from "../language";
 import { useLocalProblemEditor } from "./local-problem-editor";
 import { exportProject, type ProjectExportFormat } from "../game/project-export";
@@ -91,6 +101,7 @@ type Notebook = {
   kind?: PortfolioKind;
   pages?: string[];
   items?: ListItem[];
+  cards?: unknown;
   grid?: string | string[][];
   owner?: string;
   authors?: string[];
@@ -109,6 +120,28 @@ type PortfolioEntry = {
   title: string;
   kind: "notebook" | "localProblem";
 };
+
+function readNotice(data: {
+  notice?: unknown;
+  noticePasswordHash?: unknown;
+  noticeEnabled?: unknown;
+}) {
+  const notice = typeof data.notice === "string" ? data.notice : "";
+  const noticePasswordHash =
+    typeof data.noticePasswordHash === "string" ? data.noticePasswordHash : "";
+  const noticeEnabled =
+    data.noticeEnabled === true || notice.trim().length > 0 || noticePasswordHash.length > 0;
+  return { notice, noticeEnabled, noticePasswordHash };
+}
+
+function noticeGateKey(notebookId: string, passwordHash: string) {
+  return `gadtac-notice-ok:${notebookId}:${passwordHash || "open"}`;
+}
+
+async function digestPassword(password: string) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(password));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 
 const PORTFOLIO_SAVE_MESSAGE_KEYS = {
   notebook: {
@@ -130,6 +163,11 @@ const PORTFOLIO_SAVE_MESSAGE_KEYS = {
     error: "notes.saveErrorLocalProblem",
     success: "notes.saveSuccessLocalProblem",
     saveAs: "notes.saveAsLocalProblem",
+  },
+  flashcard: {
+    error: "notes.saveErrorFlashcard",
+    success: "notes.saveSuccessFlashcard",
+    saveAs: "notes.saveAsFlashcard",
   },
 } as const;
 
@@ -221,37 +259,32 @@ const AccessTitle = styled.h2`
   font-size: 22px;
 `;
 
-const AccessRow = styled.div`
+const CopyLinkBackdrop = styled.div`
+  position: fixed;
+  inset: 0;
+  z-index: 40;
   display: flex;
-  gap: 8px;
-  margin: 12px 0 16px;
-`;
-
-const AccessInput = styled.input`
-  flex: 1;
-  min-width: 0;
-  padding: 8px 12px;
-  border: 1px solid #3a3a3a;
-  border-radius: 8px;
-  background: #141414;
-  color: #fff;
-  font: inherit;
-`;
-
-const AccessList = styled.ul`
-  list-style: none;
-  margin: 0;
-  padding: 0;
-`;
-
-const AccessItem = styled.li`
-  display: flex;
-  justify-content: space-between;
   align-items: center;
-  gap: 12px;
-  padding: 10px 0;
-  border-bottom: 1px solid #333;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.55);
+`;
+
+const CopyLinkDialog = styled.div`
+  display: grid;
+  gap: 10px;
+  width: min(420px, 100%);
+  padding: 18px;
+  background: #1e1e1e;
+  border: 1px solid #394a59;
+  border-radius: 12px;
+  color: #e8edf2;
+`;
+
+const CopyLinkTitle = styled.h2`
+  margin: 0 0 4px;
   color: #fff;
+  font-size: 18px;
 `;
 
 const MoreWrap = styled.div`
@@ -368,8 +401,19 @@ const PortfolioFolderHeading = styled.li`
   font-weight: 700;
 `;
 
-const PortfolioWorkRow = styled(ProjectListItem)`
+const PortfolioWorkRow = styled(ProjectListItem)<{ $accent?: string }>`
   gap: 10px;
+  border-left: 4px solid ${({ $accent }) => $accent || "transparent"};
+`;
+
+const SharedBadge = styled.span`
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f5c518;
+  color: #1a1400;
+  font-size: 12px;
+  font-weight: 800;
 `;
 
 function serializeList(items: ListItem[]) {
@@ -407,6 +451,13 @@ async function editorLabel(uid: string, storedNickname: string) {
   return uid.slice(0, 8);
 }
 
+function kindLabelKey(kind: PortfolioKind) {
+  if (kind === "list") return "notes.kindList" as const;
+  if (kind === "spreadsheet") return "notes.kindSpreadsheet" as const;
+  if (kind === "flashcard") return "notes.kindFlashcard" as const;
+  return "notes.kindNotebook" as const;
+}
+
 export default function Notes() {
   const { t } = useLanguage();
   const auth = getAuth();
@@ -432,6 +483,7 @@ export default function Notes() {
   const [pages, setPages] = useState<string[]>([""]);
   const [pageIndex, setPageIndex] = useState(0);
   const [items, setItems] = useState<ListItem[]>([]);
+  const [cards, setCards] = useState<Flashcard[]>([]);
   const [grid, setGrid] = useState<string[][]>(() => emptyGrid());
   const [currentProjectId, setCurrentProjectId] = useState<string | null>(null);
   const [notebooks, setNotebooks] = useState<Notebook[]>([]);
@@ -456,21 +508,60 @@ export default function Notes() {
   const pendingDraftRef = useRef<NotesDraft | null>(null);
   const [sessionReady, setSessionReady] = useState(false);
   const [editors, setEditors] = useState<SharedEditor[]>([]);
-  const [inviteNickname, setInviteNickname] = useState("");
-  const [accessBusy, setAccessBusy] = useState(false);
-  const [accessError, setAccessError] = useState<string | null>(null);
+  const [editLinkAccess, setEditLinkAccess] = useState(false);
+  const [editorsCanManageNoticePassword, setEditorsCanManageNoticePassword] = useState(false);
+  const [canManageNoticePassword, setCanManageNoticePassword] = useState(true);
+  const [passwordVisible, setPasswordVisible] = useState(false);
+  const [revealedPassword, setRevealedPassword] = useState("");
   const [shareDialogOpen, setShareDialogOpen] = useState(false);
+  const [copyLinkOpen, setCopyLinkOpen] = useState(false);
+  const [leaveOpen, setLeaveOpen] = useState(false);
+  const [leaveSaving, setLeaveSaving] = useState(false);
+  const leaveResolver = useRef<((proceed: boolean) => void) | null>(null);
+  useEffect(() => {
+    if (!copyLinkOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setCopyLinkOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [copyLinkOpen]);
+  useEffect(() => {
+    if (!leaveOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !leaveSaving) chooseLeave("cancel");
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [leaveOpen, leaveSaving]);
   const [sharedReaders, setSharedReaders] = useState<string[]>([]);
-  const [linkAccess, setLinkAccess] = useState(false);
+  const [blockedViewers, setBlockedViewers] = useState<string[]>([]);
+  const [blockedEditors, setBlockedEditors] = useState<string[]>([]);
+  const [linkAccess, setLinkAccess] = useState(true);
+  const [notice, setNotice] = useState("");
+  const [noticeEnabled, setNoticeEnabled] = useState(false);
+  const [noticePasswordHash, setNoticePasswordHash] = useState("");
+  const [noticePasswordDraft, setNoticePasswordDraft] = useState("");
+  const [noticeEditing, setNoticeEditing] = useState(false);
+  const [noticeGate, setNoticeGate] = useState(false);
+  const [noticeGatePassword, setNoticeGatePassword] = useState("");
+  const [noticeGateError, setNoticeGateError] = useState("");
+  const noticeWasOnServerRef = useRef(false);
+  const [sharedProjects, setSharedProjects] = useState<PortfolioProject[]>([]);
   const draftBaselineRef = useRef<string | null>(null);
   const editStartedAtRef = useRef<number | null>(null);
+  const accumulatedEditMsRef = useRef(0);
+  const accumulatedBytesRef = useRef(0);
+  const progressTickRef = useRef<number | null>(null);
+  const savedBytesRef = useRef(0);
+  const lastByteSampleRef = useRef<number | null>(null);
 
-  const openLocalProblem = (
+  const openLocalProblem = async (
     id: string,
     editToken?: string | null,
     skipConfirmation = false
   ) => {
-    if (!skipConfirmation && !confirmDiscardCurrentEditor()) return;
+    if (!skipConfirmation && !(await requestLeave())) return;
     if (!isLocalProblemMode) {
       resetDraft("notebook");
       setCurrentProjectId(null);
@@ -519,19 +610,46 @@ export default function Notes() {
   });
   usePageTitle(isLocalProblemMode ? localProblemEditor.title : title);
 
-  const confirmDiscardCurrentEditor = () => {
-    const hasChanges = isLocalProblemMode
+  const editorHasUnsavedChanges = () =>
+    isLocalProblemMode
       ? localProblemEditor.isDirty
       : draftBaselineRef.current !== null &&
         notesDraftSignature(snapshotDraft()) !== draftBaselineRef.current;
-    return (
-      !hasChanges ||
-      window.confirm("This document has unsaved changes. Continue without saving?")
-    );
+
+  const requestLeave = () => {
+    if (!editorHasUnsavedChanges()) return Promise.resolve(true);
+    setLeaveOpen(true);
+    return new Promise<boolean>((resolve) => {
+      leaveResolver.current = resolve;
+    });
   };
 
-  const requestNewNote = (nextKind: PortfolioKind = "notebook") => {
-    if (confirmDiscardCurrentEditor()) resetToNewNote(nextKind);
+  const resolveLeave = (proceed: boolean) => {
+    setLeaveOpen(false);
+    setLeaveSaving(false);
+    const resolve = leaveResolver.current;
+    leaveResolver.current = null;
+    resolve?.(proceed);
+  };
+
+  const chooseLeave = async (choice: "save" | "discard" | "cancel") => {
+    if (choice === "cancel") {
+      resolveLeave(false);
+      return;
+    }
+    if (choice === "discard") {
+      resolveLeave(true);
+      return;
+    }
+    setLeaveSaving(true);
+    const ok = isLocalProblemMode ? await localProblemEditor.onSave() : await handleSave();
+    setLeaveSaving(false);
+    if (!ok) return;
+    resolveLeave(true);
+  };
+
+  const requestNewNote = async (nextKind: PortfolioKind = "notebook") => {
+    if (await requestLeave()) resetToNewNote(nextKind);
   };
 
   useEffect(() => {
@@ -575,7 +693,17 @@ export default function Notes() {
         setCurrentProjectId(null);
         setEditors([]);
         setSharedReaders([]);
-        setLinkAccess(false);
+        setBlockedViewers([]);
+        setBlockedEditors([]);
+        setLinkAccess(true);
+        setEditLinkAccess(false);
+        setNotice("");
+        setNoticeEnabled(false);
+        setNoticePasswordHash("");
+        setNoticePasswordDraft("");
+        setNoticeEditing(false);
+        setNoticeGate(false);
+        noticeWasOnServerRef.current = false;
         setSessionReady(true);
         return;
       }
@@ -620,12 +748,24 @@ export default function Notes() {
         const owned = ownerId === user.uid;
         const isAuthor = Array.isArray(notebook.authors) && notebook.authors.includes(user.uid);
         const invited = await hasEditAccess("notebooks", projectId, user.uid);
-        const canWrite = owned || isAuthor || invited;
-        const readers = Array.isArray(notebook.readers)
-          ? notebook.readers.filter((uid): uid is string => typeof uid === "string")
-          : [];
+        const asUids = (value: unknown) =>
+          Array.isArray(value) ? value.filter((uid): uid is string => typeof uid === "string") : [];
+        const nextBlockedViewers = asUids(notebook.blockedViewers);
+        const nextBlockedEditors = asUids(notebook.blockedEditors);
+        const viewBlocked = !owned && !isAuthor && nextBlockedViewers.includes(user.uid);
+        const editBlocked = !owned && !isAuthor && nextBlockedEditors.includes(user.uid);
+        const canWrite =
+          owned ||
+          isAuthor ||
+          (!viewBlocked && !editBlocked && (invited || notebook.editLinkAccess === true));
+        const readers = asUids(notebook.readers);
         const hasReadAccess =
-          notebook.linkAccess === true || readers.includes(user.uid);
+          owned ||
+          isAuthor ||
+          (!viewBlocked &&
+            (notebook.linkAccess !== false ||
+              notebook.editLinkAccess === true ||
+              readers.includes(user.uid)));
         if (!canWrite && !hasReadAccess) {
           clearLastEditorWorkForPath(user.uid, notebookEditorPath(projectId, null));
           setAccessDenied(true);
@@ -642,7 +782,26 @@ export default function Notes() {
         setIsOwner(owned);
         setReadonly(!canWrite);
         setSharedReaders(readers);
-        setLinkAccess(notebook.linkAccess === true);
+        setBlockedViewers(nextBlockedViewers);
+        setBlockedEditors(nextBlockedEditors);
+        setLinkAccess(notebook.linkAccess !== false);
+        setEditLinkAccess(notebook.editLinkAccess === true);
+        const editorsMayManagePassword = notebook.editorsCanManageNoticePassword === true;
+        setEditorsCanManageNoticePassword(editorsMayManagePassword);
+        setCanManageNoticePassword(owned || isAuthor || editorsMayManagePassword);
+        setPasswordVisible(false);
+        setRevealedPassword("");
+        const loadedNotice = readNotice(notebook);
+        noticeWasOnServerRef.current = loadedNotice.noticeEnabled;
+        setNoticeGatePassword("");
+        setNoticeGateError("");
+        setNoticeGate(
+          loadedNotice.noticeEnabled &&
+            !canWrite &&
+            window.localStorage.getItem(
+              noticeGateKey(projectId, loadedNotice.noticePasswordHash)
+            ) !== "1"
+        );
         setError(null);
         applyDocument(notebook, projectId);
         if (notebookKind === "notebook") {
@@ -657,7 +816,23 @@ export default function Notes() {
         }
         editorRef.current?.closeFind();
         if (owned) void loadEditors(projectId);
-        else setEditors([]);
+        else {
+          setEditors([]);
+          const ownerId = notebookOwnerId(notebook);
+          void rememberSharedProject(user.uid, {
+            id: projectId,
+            collection: "notebooks",
+            kind: notebookKind,
+            title:
+              typeof notebook.title === "string" && notebook.title.trim()
+                ? notebook.title.trim()
+                : "(Untitled)",
+            ownerId,
+            linkAccess: notebook.linkAccess !== false,
+            access: canWrite ? "edit" : "view",
+            shared: true,
+          });
+        }
       } catch (err) {
         if (isPermissionDenied(err)) {
           clearLastEditorWorkForPath(user.uid, notebookEditorPath(projectId, null));
@@ -747,6 +922,21 @@ export default function Notes() {
       active = false;
     };
   }, [user, t]);
+
+  useEffect(() => {
+    if (!user || !showList) return;
+    let active = true;
+    loadVisibleSharedProjects(user.uid)
+      .then((projects) => {
+        if (active) setSharedProjects(projects);
+      })
+      .catch((loadError) => {
+        console.error("Could not load shared projects:", loadError);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user, showList]);
 
   const persistPortfolioOrganization = async (next: PortfolioOrganization) => {
     if (!user || !portfolioOrganizationReady || portfolioOrganizationSaving) return false;
@@ -880,10 +1070,16 @@ export default function Notes() {
     ) return;
     restoreChecked.current = true;
     const draft = readNotesDraft(user.uid);
-    if (!draft || !isRestorableNotesDraft(draft)) {
-      clearNotesDraft(user.uid);
+    if (draft && (draft.projectId === projectId || (!draft.projectId && !projectId))) {
+      const stored = readUnsavedProgress(user.uid, draft.projectId);
+      accumulatedEditMsRef.current = Math.max(stored.editMs, draft.accumulatedEditMs ?? 0);
+      accumulatedBytesRef.current = Math.max(stored.bytes, draft.accumulatedBytes ?? 0);
+    }
+    if (!draft || !notesDraftHasContent(draft)) {
+      if (draft) clearNotesDraft(user.uid);
       return;
     }
+    if (!isRestorableNotesDraft(draft)) return;
     if (draftBaselineRef.current === null) {
       establishDraftBaseline(snapshotDraft());
     }
@@ -916,6 +1112,9 @@ export default function Notes() {
     sessionStorage.setItem(offerKey, "1");
     if (!window.confirm(EDITOR_RESTORE_PROMPT)) {
       clearNotesDraft(user.uid);
+      clearUnsavedProgress(user.uid, draft.projectId);
+      accumulatedEditMsRef.current = 0;
+      accumulatedBytesRef.current = 0;
       return;
     }
     if (draft.projectId && draft.projectId !== projectId) {
@@ -952,6 +1151,25 @@ export default function Notes() {
   }, [user, projectId, isLocalProblemMode, navigate]);
 
   useEffect(() => {
+    if (!user) return;
+    const stored = readUnsavedProgress(user.uid, currentProjectId);
+    const draft = readNotesDraft(user.uid);
+    const sameDraft =
+      draft !== null &&
+      (draft.projectId === currentProjectId || (!draft.projectId && !currentProjectId));
+    accumulatedEditMsRef.current = Math.max(
+      stored.editMs,
+      sameDraft ? draft.accumulatedEditMs ?? 0 : 0,
+    );
+    accumulatedBytesRef.current = Math.max(
+      stored.bytes,
+      sameDraft ? draft.accumulatedBytes ?? 0 : 0,
+    );
+    progressTickRef.current = null;
+    lastByteSampleRef.current = null;
+  }, [user, currentProjectId]);
+
+  useEffect(() => {
     if (
       !user ||
       !sessionReady ||
@@ -967,20 +1185,55 @@ export default function Notes() {
       return;
     }
     if (signature === draftBaselineRef.current) {
-      editStartedAtRef.current = null;
+      if (progressTickRef.current !== null && document.visibilityState !== "hidden") {
+        accumulatedEditMsRef.current += Date.now() - progressTickRef.current;
+        writeUnsavedProgress(user.uid, currentProjectId, {
+          editMs: accumulatedEditMsRef.current,
+          bytes: accumulatedBytesRef.current,
+        });
+      }
+      progressTickRef.current = null;
       return;
     }
-    const editStartedAt = editStartedAtRef.current ?? Date.now();
-    editStartedAtRef.current = editStartedAt;
-    if (notesDraftContentBytes(draft) <= NOTES_DRAFT_MIN_CONTENT_BYTES) return;
-
-    const elapsed = Date.now() - editStartedAt;
+    const now = Date.now();
+    if (progressTickRef.current !== null) {
+      accumulatedEditMsRef.current += now - progressTickRef.current;
+    }
+    progressTickRef.current = now;
+    editStartedAtRef.current = editStartedAtRef.current ?? now;
+    const bytes = notesDraftContentBytes(draft);
+    const previous = lastByteSampleRef.current ?? savedBytesRef.current;
+    if (bytes > previous) accumulatedBytesRef.current += bytes - previous;
+    lastByteSampleRef.current = bytes;
+    writeUnsavedProgress(user.uid, currentProjectId, {
+      editMs: accumulatedEditMsRef.current,
+      bytes: accumulatedBytesRef.current,
+    });
     const delay =
-      elapsed <= NOTES_DRAFT_MIN_EDIT_DURATION_MS
-        ? NOTES_DRAFT_MIN_EDIT_DURATION_MS - elapsed + 1
+      accumulatedEditMsRef.current <= NOTES_DRAFT_MIN_EDIT_DURATION_MS
+        ? NOTES_DRAFT_MIN_EDIT_DURATION_MS - accumulatedEditMsRef.current + 1
         : 400;
-    const timer = window.setTimeout(persistEligibleDraft, delay);
-    return () => window.clearTimeout(timer);
+    const timer = window.setTimeout(() => {
+      if (progressTickRef.current !== null && document.visibilityState !== "hidden") {
+        accumulatedEditMsRef.current += Date.now() - progressTickRef.current;
+        progressTickRef.current = Date.now();
+      }
+      persistEligibleDraft();
+    }, delay);
+    const onVisibility = () => {
+      if (document.visibilityState !== "hidden" || progressTickRef.current === null) return;
+      accumulatedEditMsRef.current += Date.now() - progressTickRef.current;
+      progressTickRef.current = null;
+      writeUnsavedProgress(user.uid, currentProjectId, {
+        editMs: accumulatedEditMsRef.current,
+        bytes: accumulatedBytesRef.current,
+      });
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [
     user,
     sessionReady,
@@ -995,6 +1248,10 @@ export default function Notes() {
     pageIndex,
     items,
     grid,
+    notice,
+    noticeEnabled,
+    noticePasswordHash,
+    noticePasswordDraft,
   ]);
 
   useEffect(() => {
@@ -1024,7 +1281,12 @@ export default function Notes() {
     pages,
     pageIndex,
     items,
+    cards,
     grid,
+    notice,
+    noticeEnabled,
+    noticePasswordHash,
+    noticePasswordDraft,
   ]);
 
   const resetDraft = (nextKind: PortfolioKind) => {
@@ -1035,7 +1297,23 @@ export default function Notes() {
     setPages([""]);
     setPageIndex(0);
     setItems([]);
+    setCards([]);
     setGrid(nextGrid);
+    setNotice("");
+    setNoticeEnabled(false);
+    setNoticePasswordHash("");
+    setNoticePasswordDraft("");
+    setNoticeEditing(false);
+    setNoticeGate(false);
+    noticeWasOnServerRef.current = false;
+    setLinkAccess(true);
+    setEditLinkAccess(false);
+    setBlockedViewers([]);
+    setBlockedEditors([]);
+    setEditorsCanManageNoticePassword(false);
+    setCanManageNoticePassword(true);
+    setPasswordVisible(false);
+    setRevealedPassword("");
     establishDraftBaseline({
       projectId: null,
       kind: nextKind,
@@ -1043,11 +1321,15 @@ export default function Notes() {
       pages: [""],
       pageIndex: 0,
       items: [],
+      cards: [],
       grid: nextGrid,
       input: "",
+      notice: "",
+      noticeEnabled: false,
+      noticePasswordHash: "",
       savedAt: Date.now(),
       editStartedAt: Date.now(),
-    });
+    }, true);
   };
 
   const applyDocument = (notebook: {
@@ -1056,12 +1338,25 @@ export default function Notes() {
     context?: unknown;
     pages?: unknown;
     items?: unknown;
+    cards?: unknown;
     grid?: unknown;
+    notice?: unknown;
+    noticeEnabled?: unknown;
+    noticePasswordHash?: unknown;
   }, notebookId: string | null = null) => {
     const nextKind = asPortfolioKind(notebook.kind);
     const nextTitle = typeof notebook.title === "string" ? notebook.title : "";
+    const loadedNotice =
+      nextKind === "notebook"
+        ? readNotice(notebook)
+        : { notice: "", noticeEnabled: false, noticePasswordHash: "" };
     setKind(nextKind);
     setTitle(nextTitle);
+    setNotice(loadedNotice.notice);
+    setNoticeEnabled(loadedNotice.noticeEnabled);
+    setNoticePasswordHash(loadedNotice.noticePasswordHash);
+    setNoticePasswordDraft("");
+    setNoticeEditing(false);
     if (nextKind === "list") {
       const raw = Array.isArray(notebook.items) ? notebook.items : [];
       const nextItems =
@@ -1074,6 +1369,7 @@ export default function Notes() {
           };
         });
       setItems(nextItems);
+      setCards([]);
       setPages([""]);
       setPageIndex(0);
       setInput("");
@@ -1086,6 +1382,7 @@ export default function Notes() {
         pages: [""],
         pageIndex: 0,
         items: nextItems,
+        cards: [],
         grid: nextGrid,
         input: "",
         savedAt: Date.now(),
@@ -1101,6 +1398,7 @@ export default function Notes() {
       setPageIndex(0);
       setInput("");
       setItems([]);
+      setCards([]);
       establishDraftBaseline({
         projectId: notebookId,
         kind: nextKind,
@@ -1108,6 +1406,31 @@ export default function Notes() {
         pages: [""],
         pageIndex: 0,
         items: [],
+        cards: [],
+        grid: nextGrid,
+        input: "",
+        savedAt: Date.now(),
+        editStartedAt: Date.now(),
+      });
+      return;
+    }
+    if (nextKind === "flashcard") {
+      const nextCards = parseFlashcards(notebook.cards);
+      setCards(nextCards);
+      setItems([]);
+      setPages([""]);
+      setPageIndex(0);
+      setInput("");
+      const nextGrid = emptyGrid();
+      setGrid(nextGrid);
+      establishDraftBaseline({
+        projectId: notebookId,
+        kind: nextKind,
+        title: nextTitle,
+        pages: [""],
+        pageIndex: 0,
+        items: [],
+        cards: nextCards,
         grid: nextGrid,
         input: "",
         savedAt: Date.now(),
@@ -1124,6 +1447,7 @@ export default function Notes() {
     setPageIndex(0);
     setInput(loadedPages[0] || "");
     setItems([]);
+    setCards([]);
     const nextGrid = emptyGrid();
     setGrid(nextGrid);
     establishDraftBaseline({
@@ -1133,8 +1457,12 @@ export default function Notes() {
       pages: loadedPages.length > 0 ? loadedPages : [""],
       pageIndex: 0,
       items: [],
+      cards: [],
       grid: nextGrid,
       input: loadedPages[0] || "",
+      notice: loadedNotice.notice,
+      noticeEnabled: loadedNotice.noticeEnabled,
+      noticePasswordHash: loadedNotice.noticePasswordHash,
       savedAt: Date.now(),
       editStartedAt: Date.now(),
     });
@@ -1146,8 +1474,12 @@ export default function Notes() {
       kind: draft.kind,
       pages: draft.pages,
       items: draft.items,
+      cards: draft.cards,
       grid: draft.grid,
       context: draft.input,
+      notice: draft.notice,
+      noticeEnabled: draft.noticeEnabled,
+      noticePasswordHash: draft.noticePasswordHash,
     }, draft.projectId);
     setPageIndex(Math.min(Math.max(0, draft.pageIndex), Math.max(0, draft.pages.length - 1)));
     if (draft.kind === "notebook") {
@@ -1163,31 +1495,55 @@ export default function Notes() {
     pages: kind === "notebook" ? flushNotebookPages() : pages,
     pageIndex,
     items,
+    cards,
     grid,
     input,
+    notice,
+    noticeEnabled,
+    noticePasswordHash,
+    noticePasswordPending: noticePasswordDraft.length > 0,
     savedAt: Date.now(),
     editStartedAt: editStartedAtRef.current ?? Date.now(),
   });
 
-  const establishDraftBaseline = (draft: NotesDraft) => {
+  const establishDraftBaseline = (draft: NotesDraft, resetProgress = false) => {
     draftBaselineRef.current = notesDraftSignature(draft);
     editStartedAtRef.current = null;
+    progressTickRef.current = null;
+    savedBytesRef.current = notesDraftContentBytes(draft);
+    lastByteSampleRef.current = savedBytesRef.current;
+    if (resetProgress) {
+      accumulatedEditMsRef.current = 0;
+      accumulatedBytesRef.current = 0;
+      if (user) clearUnsavedProgress(user.uid, draft.projectId);
+    }
   };
 
   const persistEligibleDraft = () => {
     if (!user || readonly || accessDenied) return;
     const draft = snapshotDraft();
-    const editStartedAt = editStartedAtRef.current;
     if (
-      editStartedAt === null ||
       draftBaselineRef.current === null ||
-      notesDraftSignature(draft) === draftBaselineRef.current ||
-      notesDraftContentBytes(draft) <= NOTES_DRAFT_MIN_CONTENT_BYTES ||
-      Date.now() - editStartedAt <= NOTES_DRAFT_MIN_EDIT_DURATION_MS
+      notesDraftSignature(draft) === draftBaselineRef.current
     ) {
       return;
     }
-    writeNotesDraft(user.uid, { ...draft, editStartedAt, savedAt: Date.now() });
+    if (progressTickRef.current !== null && document.visibilityState !== "hidden") {
+      accumulatedEditMsRef.current += Date.now() - progressTickRef.current;
+      progressTickRef.current = Date.now();
+    }
+    const editMs = accumulatedEditMsRef.current;
+    const bytes = Math.max(notesDraftContentBytes(draft), accumulatedBytesRef.current);
+    writeUnsavedProgress(user.uid, draft.projectId, { editMs, bytes: accumulatedBytesRef.current });
+    if (bytes <= NOTES_DRAFT_MIN_CONTENT_BYTES || editMs <= NOTES_DRAFT_MIN_EDIT_DURATION_MS) return;
+    const savedAt = Date.now();
+    writeNotesDraft(user.uid, {
+      ...draft,
+      editStartedAt: savedAt - editMs,
+      savedAt,
+      accumulatedEditMs: editMs,
+      accumulatedBytes: bytes,
+    });
   };
 
   const flushNotebookPages = () => {
@@ -1217,14 +1573,17 @@ export default function Notes() {
     navigate("/notes");
   };
 
-  const payloadForSave = () => {
+  const payloadForSave = (passwordHash = noticePasswordHash) => {
+    const shared = { linkAccess };
     if (kind === "list") {
       return {
         kind,
         items,
         pages: [],
+        cards: [],
         grid: [],
         context: serializeList(items),
+        ...shared,
       };
     }
     if (kind === "spreadsheet") {
@@ -1233,17 +1592,72 @@ export default function Notes() {
         grid: serializeSpreadsheetGrid(grid),
         pages: [],
         items: [],
+        cards: [],
         context: serializeGrid(grid),
+        ...shared,
+      };
+    }
+    if (kind === "flashcard") {
+      return {
+        kind,
+        cards,
+        pages: [],
+        items: [],
+        grid: [],
+        context: cards.map((card) => `${card.front}\n---\n${card.back}`).join("\n\n"),
+        ...shared,
       };
     }
     const nextPages = flushNotebookPages();
+    const includeNotice =
+      noticeEnabled ||
+      notice.trim().length > 0 ||
+      passwordHash.length > 0 ||
+      noticeWasOnServerRef.current;
     return {
       kind: "notebook" as const,
       pages: nextPages,
       items: [],
+      cards: [],
       grid: [],
       context: nextPages[0] || "",
+      ...shared,
+      ...(includeNotice
+        ? canManageNoticePassword
+          ? { notice, noticeEnabled, noticePasswordHash: passwordHash }
+          : { notice, noticeEnabled }
+        : {}),
     };
+  };
+
+  const persistNoticeSecret = async (
+    notebookId: string,
+    plaintext: string,
+    hash: string,
+    copyFromId?: string | null,
+  ) => {
+    if (!canManageNoticePassword) return;
+    const secretRef = doc(db, "notebooks", notebookId, "noticeLock", "password");
+    if (plaintext) {
+      await setDoc(secretRef, { password: plaintext });
+      return;
+    }
+    if (!hash) {
+      await deleteDoc(secretRef);
+      return;
+    }
+    if (!copyFromId || copyFromId === notebookId) return;
+    const existing = await getDoc(doc(db, "notebooks", copyFromId, "noticeLock", "password"));
+    const value = existing.data()?.password;
+    if (typeof value === "string" && value) await setDoc(secretRef, { password: value });
+  };
+
+  const resolvedNoticeHash = async () => {
+    if (!canManageNoticePassword || !noticePasswordDraft) return noticePasswordHash;
+    const nextHash = await digestPassword(noticePasswordDraft);
+    setNoticePasswordHash(nextHash);
+    setNoticePasswordDraft("");
+    return nextHash;
   };
 
   const handleSave = async (): Promise<boolean> => {
@@ -1256,14 +1670,21 @@ export default function Notes() {
       setError("Title cannot be empty.");
       return false;
     }
-    if (kind === "notebook" && !flushNotebookPages().some((page) => page.trim())) {
+    if (
+      kind === "notebook" &&
+      !flushNotebookPages().some((page) => page.trim()) &&
+      !notice.trim() &&
+      !noticePasswordHash &&
+      !noticePasswordDraft
+    ) {
       setError("Note content cannot be empty.");
       return false;
     }
 
     try {
       setSaving(true);
-      const payload = payloadForSave();
+      const passwordHash = await resolvedNoticeHash();
+      const payload = payloadForSave(passwordHash);
       if (kind === "notebook") setPages(payload.pages);
       if (currentProjectId) {
         await updateDoc(doc(db, "notebooks", currentProjectId), {
@@ -1279,6 +1700,7 @@ export default function Notes() {
           )
         );
         writeLastEditorWork(user.uid, notebookEditorPath(currentProjectId, editToken, pageIndex));
+        await persistNoticeSecret(currentProjectId, noticePasswordDraft, passwordHash);
       } else {
         const newNotebookRef = doc(collection(db, "notebooks"));
         const savedNotebook: Notebook = {
@@ -1300,8 +1722,12 @@ export default function Notes() {
         setIsOwner(true);
         writeLastEditorWork(user.uid, notebookEditorPath(newNotebookRef.id, null, pageIndex));
         navigate(`/notes/${newNotebookRef.id}`);
+        await persistNoticeSecret(newNotebookRef.id, noticePasswordDraft, passwordHash);
       }
-      establishDraftBaseline(snapshotDraft());
+      establishDraftBaseline(
+        { ...snapshotDraft(), noticePasswordHash: passwordHash, noticePasswordPending: false },
+        true,
+      );
       if (user) clearNotesDraft(user.uid);
       return true;
     } catch (err) {
@@ -1326,14 +1752,21 @@ export default function Notes() {
       setError("Title cannot be empty.");
       return false;
     }
-    if (kind === "notebook" && !flushNotebookPages().some((page) => page.trim())) {
+    if (
+      kind === "notebook" &&
+      !flushNotebookPages().some((page) => page.trim()) &&
+      !notice.trim() &&
+      !noticePasswordHash &&
+      !noticePasswordDraft
+    ) {
       setError("Note content cannot be empty.");
       return false;
     }
 
     try {
       setSaving(true);
-      const payload = payloadForSave();
+      const passwordHash = await resolvedNoticeHash();
+      const payload = payloadForSave(passwordHash);
       if (kind === "notebook") setPages(payload.pages);
       const newNotebookRef = doc(collection(db, "notebooks"));
       const savedNotebook: Notebook = {
@@ -1353,10 +1786,20 @@ export default function Notes() {
       ]);
       setCurrentProjectId(newNotebookRef.id);
       setIsOwner(true);
+      setCanManageNoticePassword(true);
       setReadonly(false);
       writeLastEditorWork(user.uid, notebookEditorPath(newNotebookRef.id, null, pageIndex));
       navigate(`/notes/${newNotebookRef.id}`);
-      establishDraftBaseline(snapshotDraft());
+      await persistNoticeSecret(
+        newNotebookRef.id,
+        noticePasswordDraft,
+        passwordHash,
+        currentProjectId,
+      );
+      establishDraftBaseline(
+        { ...snapshotDraft(), noticePasswordHash: passwordHash, noticePasswordPending: false },
+        true,
+      );
       clearNotesDraft(user.uid);
       return true;
     } catch (err) {
@@ -1380,6 +1823,7 @@ export default function Notes() {
       asPortfolioKind(notebook.kind) === "spreadsheet"
         ? serializeSpreadsheetGrid(parseSpreadsheetGrid(notebook.grid))
         : "",
+    cards: parseFlashcards(notebook.cards),
     context: notebook.context || "",
     authors: Array.isArray(notebook.authors) ? notebook.authors : user ? [user.uid] : [],
     owner: notebook.owner || user?.uid || "",
@@ -1405,6 +1849,7 @@ export default function Notes() {
                 kind,
                 pages: kind === "notebook" ? flushNotebookPages() : pages,
                 items,
+                cards,
                 grid: kind === "spreadsheet" ? serializeSpreadsheetGrid(grid) : "",
                 context: kind === "notebook" ? input : "",
                 authors: [user.uid],
@@ -1501,84 +1946,18 @@ export default function Notes() {
     }
   };
 
-  const handleAddEditor = async () => {
-    if (!user || !currentProjectId || !isOwner) return;
-    const nickname = inviteNickname.trim();
-    if (!nickname) {
-      setAccessError("Enter a nickname.");
-      return;
-    }
-    setAccessBusy(true);
-    setAccessError(null);
-    try {
-      const found = await findUserDocByIdentifier(nickname);
-      if (!found) {
-        setAccessError("No user with that nickname.");
-        return;
-      }
-      const uid = userUidFromDoc(found);
-      if (uid === user.uid) {
-        setAccessError("You already own this note.");
-        return;
-      }
-      if (editors.some((entry) => entry.uid === uid)) {
-        setAccessError("That person already has access.");
-        return;
-      }
-      const label =
-        typeof found.data()?.nickname === "string" && found.data()?.nickname
-          ? String(found.data()?.nickname)
-          : nickname;
-      await grantEditorAccess("notebooks", currentProjectId, uid, label);
-      setInviteNickname("");
-      await loadEditors(currentProjectId);
-    } catch (addError) {
-      setAccessError(addError instanceof Error ? addError.message : "Could not add access.");
-    } finally {
-      setAccessBusy(false);
-    }
-  };
-
-  const handleRemoveEditor = async (uid: string) => {
-    if (!currentProjectId || !isOwner) return;
-    setAccessBusy(true);
-    setAccessError(null);
-    try {
-      await revokeEditorAccess("notebooks", currentProjectId, uid);
-      await loadEditors(currentProjectId);
-    } catch (removeError) {
-      setAccessError(removeError instanceof Error ? removeError.message : "Could not remove access.");
-    } finally {
-      setAccessBusy(false);
-    }
-  };
-
   const portfolioEntries: PortfolioEntry[] = [
-    ...notebooks.map((notebook) => ({
-      id: notebook.id,
-      title: notebook.title || "(Untitled)",
-      kind: "notebook" as const,
-    })),
-    ...localProblems.map((problem) => ({
-      id: problem.id,
-      title: problem.title,
-      kind: "localProblem" as const,
-    })),
-  ];
-  const attachableProjects: AttachableProject[] = [
     ...notebooks
       .filter((notebook) => user && notebookOwnerId(notebook) === user.uid)
       .map((notebook) => ({
         id: notebook.id,
         title: notebook.title || "(Untitled)",
-        kind: asPortfolioKind(notebook.kind),
-        linkAccess: notebook.linkAccess === true,
+        kind: "notebook" as const,
       })),
     ...localProblems.map((problem) => ({
       id: problem.id,
       title: problem.title,
       kind: "localProblem" as const,
-      linkAccess: problem.linkAccess === true,
     })),
   ];
   const exportFormats: ProjectExportFormat[] =
@@ -1598,9 +1977,21 @@ export default function Notes() {
         }
       : {
           title,
-          kind,
-          context: kind === "notebook" ? input : "",
-          pages: kind === "notebook" ? flushNotebookPages() : [],
+          kind: kind === "flashcard" ? ("notebook" as const) : kind,
+          context:
+            kind === "flashcard"
+              ? cards.map((card) => `${card.front}\n---\n${card.back}`).join("\n\n")
+              : kind === "notebook"
+                ? input
+                : "",
+          pages:
+            kind === "flashcard"
+              ? cards.map(
+                  (card, index) => `## Card ${index + 1}\n\n${card.front}\n\n---\n\n${card.back}`
+                )
+              : kind === "notebook"
+                ? flushNotebookPages()
+                : [],
           items,
           grid,
         };
@@ -1643,14 +2034,17 @@ export default function Notes() {
     const folderId =
       portfolioOrganization.assignments[portfolioWorkKey(entry.kind, entry.id)] || "";
     return (
-      <PortfolioWorkRow key={`${entry.kind}-${entry.id}`}>
+      <PortfolioWorkRow
+        key={`${entry.kind}-${entry.id}`}
+        $accent={projectAccent(`${entry.kind === "localProblem" ? "localProblems" : "notebooks"}:${entry.id}`)}
+      >
         <ProjectTitleClickable
-          onClick={() => {
+          onClick={async () => {
             if (entry.kind === "localProblem") {
-              openLocalProblem(entry.id);
+              void openLocalProblem(entry.id);
               return;
             }
-            if (!confirmDiscardCurrentEditor()) return;
+            if (!(await requestLeave())) return;
             const notebook = notebooks.find((item) => item.id === entry.id);
             if (!notebook) return;
             applyDocument(notebook, notebook.id);
@@ -1664,19 +2058,9 @@ export default function Notes() {
             navigate(`/notes/${notebook.id}`);
           }}
         >
-          <KindBadge
-            $color={
-              entry.kind === "notebook"
-                ? PORTFOLIO_COLORS[
-                    asPortfolioKind(notebooks.find((item) => item.id === entry.id)?.kind)
-                  ]
-                : PORTFOLIO_COLORS.localProblem
-            }
-          >
+          <KindBadge $color={projectAccent(`${entry.kind === "localProblem" ? "localProblems" : "notebooks"}:${entry.id}`)}>
             {entry.kind === "notebook"
-              ? PORTFOLIO_LABELS[
-                  asPortfolioKind(notebooks.find((item) => item.id === entry.id)?.kind)
-                ]
+              ? t(kindLabelKey(asPortfolioKind(notebooks.find((item) => item.id === entry.id)?.kind)))
               : t("title.localProblem")}
           </KindBadge>
           {entry.title}
@@ -1771,8 +2155,11 @@ export default function Notes() {
           isLocalProblemMode
             ? localProblemEditor.status
             : currentProjectId
-              ? `${readonly ? "Viewing" : "Editing"} ${PORTFOLIO_LABELS[kind].toLowerCase()} "${title.trim() || currentProjectId}"`
-              : `New unsaved ${PORTFOLIO_LABELS[kind].toLowerCase()}`
+              ? t(readonly ? "notes.viewing" : "notes.editing", {
+                  kind: t(kindLabelKey(kind)),
+                  title: title.trim() || currentProjectId,
+                })
+              : t("notes.newUnsaved", { kind: t(kindLabelKey(kind)) })
         }
         statusAction={
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", flexShrink: 0, justifyContent: "flex-end" }}>
@@ -1815,7 +2202,7 @@ export default function Notes() {
                   }}
                   onClick={() => requestNewNote("notebook")}
                 >
-                  Create a new notebook
+                  {t("notes.createNotebook")}
                 </Button>
                 <MoreWrap
                   onMouseEnter={() => {
@@ -1838,7 +2225,7 @@ export default function Notes() {
                   <MoreOptionsButton
                     type="button"
                     onClick={() => setShowCreateMenu((open) => !open)}
-                    aria-label="More create options"
+                    aria-label={t("notes.moreCreate")}
                     aria-expanded={showCreateMenu}
                   >
                     ⋯
@@ -1850,21 +2237,28 @@ export default function Notes() {
                         $color={PORTFOLIO_COLORS.list}
                         onClick={() => requestNewNote("list")}
                       >
-                        Create a new list
+                        {t("notes.createList")}
                       </MoreItem>
                       <MoreItem
                         type="button"
                         $color={PORTFOLIO_COLORS.spreadsheet}
                         onClick={() => requestNewNote("spreadsheet")}
                       >
-                        Create a new spreadsheet
+                        {t("notes.createSpreadsheet")}
+                      </MoreItem>
+                      <MoreItem
+                        type="button"
+                        $color={PORTFOLIO_COLORS.flashcard}
+                        onClick={() => requestNewNote("flashcard")}
+                      >
+                        {t("notes.createFlashcard")}
                       </MoreItem>
                       <MoreItem
                         type="button"
                         $color={PORTFOLIO_COLORS.localProblem}
                         onClick={() => openLocalProblem("new")}
                       >
-                        Create a local problem
+                        {t("notes.createLocalProblem")}
                       </MoreItem>
                     </MoreMenu>
                   ) : null}
@@ -1894,7 +2288,7 @@ export default function Notes() {
         titlePlaceholder={
           isLocalProblemMode
             ? localProblemEditor.titlePlaceholder
-            : `Enter ${PORTFOLIO_LABELS[kind].toLowerCase()} title...`
+            : t("notes.titlePlaceholder", { kind: t(kindLabelKey(kind)) })
         }
         titleDisabled={isLocalProblemMode ? localProblemEditor.readonly : readonly}
         value={isLocalProblemMode ? localProblemEditor.input : input}
@@ -1922,6 +2316,7 @@ export default function Notes() {
               onNext={() => goToPage(pageIndex + 1)}
               onGoToPage={goToPage}
               onSetPageCount={(count) => void setNotebookPageCount(count)}
+              pageLabel={noticeEditing ? t("notes.noticePage") : undefined}
               onAdd={() => {
                 const next = flushNotebookPages();
                 next.splice(pageIndex + 1, 0, "");
@@ -1934,12 +2329,155 @@ export default function Notes() {
           ) : null
         }
         editorBody={
-          isLocalProblemMode ? undefined : kind === "list" ? (
+          isLocalProblemMode ? undefined : kind === "flashcard" ? (
+            <FlashcardEditor cards={cards} readOnly={readonly} onChange={setCards} />
+          ) : kind === "list" ? (
             <ListEditor items={items} readOnly={readonly} onChange={setItems} />
           ) : kind === "spreadsheet" ? (
             <SpreadsheetEditor grid={grid} readOnly={readonly} onChange={setGrid} />
           ) : undefined
         }
+        writePane={
+          !isLocalProblemMode && kind === "notebook" && noticeEditing ? (
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: 10,
+                height: "100%",
+                minHeight: 0,
+                padding: 12,
+                boxSizing: "border-box",
+                borderRadius: 8,
+                border: "1px solid #60a5fa",
+                background: "#163a66",
+              }}
+            >
+              <label style={{ color: "#dbeafe", fontWeight: 800 }} htmlFor="notebook-notice">
+                {t("notes.notice")}
+              </label>
+              <p style={{ margin: 0, color: "#dbeafe", fontSize: 13, lineHeight: 1.45 }}>
+                {t("notes.noticeLead")}
+              </p>
+              <textarea
+                id="notebook-notice"
+                value={notice}
+                readOnly={readonly}
+                onChange={(event) => {
+                  setNotice(event.target.value);
+                  setNoticeEnabled(true);
+                  setError(null);
+                }}
+                placeholder={t("notes.notice")}
+                style={{
+                  flex: 1,
+                  minHeight: 0,
+                  width: "100%",
+                  resize: "none",
+                  border: "1px solid #93c5fd",
+                  borderRadius: 8,
+                  padding: 12,
+                  background: "#0f2744",
+                  color: "#f8fafc",
+                  font: "inherit",
+                  lineHeight: 2.15,
+                  boxSizing: "border-box",
+                }}
+              />
+              {canManageNoticePassword ? (
+                <>
+                  <label style={{ color: "#dbeafe", fontWeight: 800 }} htmlFor="notebook-notice-password">
+                    {t("notes.password")}
+                  </label>
+                  <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                    <input
+                      id="notebook-notice-password"
+                      type={passwordVisible ? "text" : "password"}
+                      value={noticePasswordDraft || (passwordVisible ? revealedPassword : "")}
+                      readOnly={readonly}
+                      placeholder={noticePasswordHash ? t("notes.passwordKeep") : t("notes.password")}
+                      onChange={(event) => {
+                        setNoticePasswordDraft(event.target.value);
+                        setRevealedPassword("");
+                        setNoticeEnabled(true);
+                      }}
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        border: "1px solid #93c5fd",
+                        borderRadius: 8,
+                        padding: "10px 12px",
+                        background: "#0f2744",
+                        color: "#f8fafc",
+                        boxSizing: "border-box",
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void (async () => {
+                          if (passwordVisible) {
+                            setPasswordVisible(false);
+                            return;
+                          }
+                          if (!noticePasswordDraft && currentProjectId && noticePasswordHash) {
+                            try {
+                              const secret = await getDoc(
+                                doc(db, "notebooks", currentProjectId, "noticeLock", "password"),
+                              );
+                              const value = secret.data()?.password;
+                              setRevealedPassword(typeof value === "string" ? value : "");
+                            } catch (viewError) {
+                              setError(viewError instanceof Error ? viewError.message : String(viewError));
+                              return;
+                            }
+                          }
+                          setPasswordVisible(true);
+                        })();
+                      }}
+                      style={{
+                        flex: "none",
+                        border: "1px solid #93c5fd",
+                        borderRadius: 8,
+                        padding: "10px 12px",
+                        background: "#1d4ed8",
+                        color: "#fff",
+                        fontWeight: 800,
+                        cursor: "pointer",
+                      }}
+                    >
+                      {t(passwordVisible ? "notes.hidePassword" : "notes.viewPassword")}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!noticePasswordHash && !noticePasswordDraft && !revealedPassword}
+                      onClick={() => {
+                        setNoticePasswordDraft("");
+                        setNoticePasswordHash("");
+                        setRevealedPassword("");
+                        setPasswordVisible(false);
+                        setNoticeEnabled(true);
+                      }}
+                      style={{
+                        flex: "none",
+                        border: "1px solid #93c5fd",
+                        borderRadius: 8,
+                        padding: "10px 12px",
+                        background: "#1e3a5f",
+                        color: "#fff",
+                        fontWeight: 800,
+                        cursor: "pointer",
+                      }}
+                    >
+                      {t("notes.removePassword")}
+                    </button>
+                  </div>
+                </>
+              ) : null}
+            </div>
+          ) : undefined
+        }
+        previewValue={!isLocalProblemMode && kind === "notebook" && noticeEditing ? notice : undefined}
         onSave={async () => {
           if (isLocalProblemMode) {
             const success = await localProblemEditor.onSave();
@@ -1975,10 +2513,10 @@ export default function Notes() {
         }
         onNew={
           isLocalProblemMode
-            ? () => {
-                if (!confirmDiscardCurrentEditor()) return;
+            ? async () => {
+                if (!(await requestLeave())) return;
                 localProblemEditor.onNew();
-                openLocalProblem("new", null, true);
+                void openLocalProblem("new", null, true);
               }
             : () => requestNewNote()
         }
@@ -1990,7 +2528,80 @@ export default function Notes() {
               : undefined
         }
         overlay={
-          showList ? (
+          noticeGate && !isLocalProblemMode ? (
+            <>
+              <strong style={{ color: "#fff", fontSize: 18 }}>{t("notes.noticeWelcome")}</strong>
+              <div style={{ flex: 1, minHeight: 0, overflow: "auto", color: "#e8edf2" }}>
+                {notice.trim() ? <GadtacMarkdown>{notice}</GadtacMarkdown> : null}
+              </div>
+              <label htmlFor="notice-gate-password" style={{ color: "#dbeafe", fontWeight: 800 }}>
+                {t("notes.password")}
+              </label>
+              <input
+                id="notice-gate-password"
+                type="password"
+                value={noticeGatePassword}
+                onChange={(event) => {
+                  setNoticeGatePassword(event.target.value);
+                  setNoticeGateError("");
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void (async () => {
+                      if (noticePasswordHash) {
+                        const digest = await digestPassword(noticeGatePassword);
+                        if (digest !== noticePasswordHash) {
+                          setNoticeGateError(t("notes.wrongPassword"));
+                          return;
+                        }
+                      }
+                      if (currentProjectId) {
+                        window.localStorage.setItem(
+                          noticeGateKey(currentProjectId, noticePasswordHash),
+                          "1"
+                        );
+                      }
+                      setNoticeGate(false);
+                    })();
+                  }
+                }}
+                style={{
+                  width: "100%",
+                  boxSizing: "border-box",
+                  border: "1px solid #60a5fa",
+                  borderRadius: 8,
+                  padding: "10px 12px",
+                  background: "#163a66",
+                  color: "#f8fafc",
+                }}
+              />
+              {noticeGateError ? <ErrorMessage role="alert">{noticeGateError}</ErrorMessage> : null}
+              <Button
+                type="button"
+                onClick={() => {
+                  void (async () => {
+                    if (noticePasswordHash) {
+                      const digest = await digestPassword(noticeGatePassword);
+                      if (digest !== noticePasswordHash) {
+                        setNoticeGateError(t("notes.wrongPassword"));
+                        return;
+                      }
+                    }
+                    if (currentProjectId) {
+                      window.localStorage.setItem(
+                        noticeGateKey(currentProjectId, noticePasswordHash),
+                        "1"
+                      );
+                    }
+                    setNoticeGate(false);
+                  })();
+                }}
+              >
+                {t("notes.noticeContinue")}
+              </Button>
+            </>
+          ) : showList ? (
             <>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
                 <strong style={{ color: "#fff", fontSize: 18 }}>My portfolio</strong>
@@ -2062,7 +2673,7 @@ export default function Notes() {
                 {portfolioOrganizationReady &&
                 portfolioEntries.length === 0 &&
                 portfolioOrganization.folders.length === 0 ? (
-                  <ProjectListItem>No saved items found.</ProjectListItem>
+                  <ProjectListItem>{t("portfolio.empty")}</ProjectListItem>
                 ) : portfolioOrganizationReady ? (
                   portfolioFolderGroups.flatMap((group) => [
                     <PortfolioFolderHeading key={`folder-${group.id || "unfiled"}`}>
@@ -2080,14 +2691,80 @@ export default function Notes() {
                 {portfolioOrganizationReady &&
                   portfolioEntries.length === 0 &&
                   portfolioFolderGroups.length === 0 && (
-                    <ProjectListItem>No saved items found.</ProjectListItem>
+                    <ProjectListItem>{t("portfolio.empty")}</ProjectListItem>
                   )}
+                {portfolioOrganizationReady && (
+                  <PortfolioFolderHeading>
+                    {`📁 ${t("portfolio.sharedWithMe")} (${sharedProjects.length})`}
+                  </PortfolioFolderHeading>
+                )}
+                {portfolioOrganizationReady && sharedProjects.length === 0 ? (
+                  <ProjectListItem>{t("portfolio.sharedEmpty")}</ProjectListItem>
+                ) : (
+                  sharedProjects.map((project) => (
+                    <PortfolioWorkRow
+                      key={`${project.collection}-${project.id}`}
+                      $accent={projectAccent(`${project.collection}:${project.id}`)}
+                    >
+                      <ProjectTitleClickable
+                        onClick={async () => {
+                          if (!(await requestLeave())) return;
+                          setShowList(false);
+                          if (project.collection === "localProblems") {
+                            void openLocalProblem(project.id, null, true);
+                            return;
+                          }
+                          navigate(`/notes/${project.id}`);
+                        }}
+                      >
+                        <KindBadge $color={projectAccent(`${project.collection}:${project.id}`)}>
+                          {project.kind === "localProblem"
+                            ? t("title.localProblem")
+                            : t(kindLabelKey(project.kind))}
+                        </KindBadge>
+                        {project.title}
+                        <SharedBadge>{t("attach.sharedBadge")}</SharedBadge>
+                      </ProjectTitleClickable>
+                    </PortfolioWorkRow>
+                  ))
+                )}
               </ProjectList>
             </>
           ) : null
         }
+        insertBar={
+          user &&
+          (isLocalProblemMode || kind === "notebook") &&
+          (isLocalProblemMode ? !localProblemEditor.readonly : !readonly) ? (
+            <AttachProjectWidget
+              user={user}
+              currentProjectId={
+                isLocalProblemMode ? localProblemEditor.projectId : currentProjectId
+              }
+              onAttach={(markdown) => editorRef.current?.insertTextAtCursor(markdown)}
+            />
+          ) : null
+        }
         toolbar={
           <>
+            {!isLocalProblemMode && kind === "notebook" && !readonly ? (
+              <Button
+                type="button"
+                onClick={() => {
+                  setNoticeEditing((current) => {
+                    const next = !current;
+                    if (!next && !notice.trim() && !noticePasswordHash && !noticePasswordDraft) {
+                      setNoticeEnabled(false);
+                    } else {
+                      setNoticeEnabled(true);
+                    }
+                    return next;
+                  });
+                }}
+              >
+                {t(noticeEditing ? "notes.closeNotice" : "notes.addNotice")}
+              </Button>
+            ) : null}
             <PortfolioControls>
               <label htmlFor="project-export-format">{t("notes.exportFormat")}</label>
               <PortfolioSelect
@@ -2117,18 +2794,6 @@ export default function Notes() {
                 {t("notes.export")}
               </Button>
             </PortfolioControls>
-            {user &&
-            (isLocalProblemMode || kind === "notebook") &&
-            (isLocalProblemMode ? !localProblemEditor.readonly : !readonly) ? (
-              <AttachProjectWidget
-                user={user}
-                projects={attachableProjects}
-                currentProjectId={
-                  isLocalProblemMode ? localProblemEditor.projectId : currentProjectId
-                }
-                onAttach={(markdown) => editorRef.current?.insertTextAtCursor(markdown)}
-              />
-            ) : null}
             {isLocalProblemMode && user && !localProblemEditor.readonly ? (
               <Button
                 onClick={async () => {
@@ -2140,10 +2805,10 @@ export default function Notes() {
                 disabled={localProblemEditor.loading}
               >
                 {localProblemEditor.loading
-                  ? "Saving..."
+                  ? t("editor.saving")
                   : localProblemEditor.projectId
-                    ? "Update local problem"
-                    : "Save local problem"}
+                    ? t("notes.updateLocalProblem")
+                    : t("notes.saveLocalProblem")}
               </Button>
             ) : null}
             {!isLocalProblemMode && user && !readonly && (
@@ -2157,10 +2822,10 @@ export default function Notes() {
                 disabled={saving}
               >
                 {saving
-                  ? "Saving..."
+                  ? t("editor.saving")
                   : currentProjectId
-                    ? `Update ${PORTFOLIO_LABELS[kind].toLowerCase()}`
-                    : `Save ${PORTFOLIO_LABELS[kind].toLowerCase()}`}
+                    ? t("notes.updateKind", { kind: t(kindLabelKey(kind)) })
+                    : t("notes.saveKind", { kind: t(kindLabelKey(kind)) })}
               </Button>
             )}
             {isLocalProblemMode && user ? (
@@ -2173,10 +2838,10 @@ export default function Notes() {
                 }
               >
                 {localProblemEditor.readonly
-                  ? "Exit"
+                  ? t("notes.exit")
                   : isCtrlPressed
-                    ? "Exit without saving"
-                    : "Save and exit"}
+                    ? t("notes.exitWithoutSaving")
+                    : t("notes.saveAndExit")}
               </Button>
             ) : null}
             {isLocalProblemMode &&
@@ -2204,55 +2869,14 @@ export default function Notes() {
                 </Button>
               </>
             ) : null}
-            {!isLocalProblemMode && user && !readonly && (
-              <Button
-                warning={isCtrlPressed}
-                onClick={(event) => void handleSaveAndExitOrExit(event.ctrlKey)}
-                disabled={saving || (!isCtrlPressed && !user)}
-              >
-                {isCtrlPressed ? "Exit without saving" : "Save and exit"}
-              </Button>
-            )}
             {!isLocalProblemMode && currentProjectId && isOwner && (
-              <Button
-                onClick={async () => {
-                  const link = `${window.location.origin}/notes/${currentProjectId}`;
-                  try {
-                    if (!linkAccess) {
-                      await updateDoc(doc(db, "notebooks", currentProjectId), {
-                        linkAccess: true,
-                      });
-                      setLinkAccess(true);
-                    }
-                    await copyText(link);
-                    alert("Copied note link.");
-                  } catch {
-                    alert("Failed to copy link.");
-                  }
-                }}
-              >
-                Copy note link
-              </Button>
-            )}
-            {!isLocalProblemMode && currentProjectId && isOwner && (
-              <Button
-                onClick={async () => {
-                  try {
-                    const token = await getOrCreateEditToken("notebooks", currentProjectId);
-                    const link = `${window.location.origin}/notes/${currentProjectId}?edit=${token}`;
-                    await copyText(link);
-                    alert("Copied edit link.");
-                  } catch (copyError) {
-                    alert(copyError instanceof Error ? copyError.message : "Failed to copy link.");
-                  }
-                }}
-              >
-                Copy edit link
+              <Button type="button" onClick={() => setCopyLinkOpen(true)}>
+                {t("notes.copyLink")}
               </Button>
             )}
             {!isLocalProblemMode && currentProjectId && isOwner && (
               <Button danger onClick={() => void deleteNotebookById(currentProjectId)}>
-                {`Delete ${PORTFOLIO_LABELS[kind].toLowerCase()}`}
+                {t("notes.deleteKind", { kind: t(kindLabelKey(kind)) })}
               </Button>
             )}
           </>
@@ -2277,6 +2901,84 @@ export default function Notes() {
           }}
         />
       ) : null}
+      {leaveOpen && (
+        <CopyLinkBackdrop
+          onMouseDown={() => {
+            if (!leaveSaving) void chooseLeave("cancel");
+          }}
+        >
+          <CopyLinkDialog
+            role="dialog"
+            aria-labelledby="unsaved-title"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <CopyLinkTitle id="unsaved-title">{t("editor.unsaved")}</CopyLinkTitle>
+            {(isLocalProblemMode ? localProblemEditor.error : error) ? (
+              <ErrorMessage>{isLocalProblemMode ? localProblemEditor.error : error}</ErrorMessage>
+            ) : null}
+            <Button type="button" disabled={leaveSaving} onClick={() => void chooseLeave("save")}>
+              {t("editor.save")}
+            </Button>
+            <Button type="button" disabled={leaveSaving} onClick={() => void chooseLeave("discard")}>
+              {t("editor.discard")}
+            </Button>
+            <Button type="button" disabled={leaveSaving} onClick={() => void chooseLeave("cancel")}>
+              {t("editor.cancel")}
+            </Button>
+          </CopyLinkDialog>
+        </CopyLinkBackdrop>
+      )}
+      {copyLinkOpen && currentProjectId && isOwner && (
+        <CopyLinkBackdrop onMouseDown={() => setCopyLinkOpen(false)}>
+          <CopyLinkDialog
+            role="dialog"
+            aria-labelledby="copy-link-title"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <CopyLinkTitle id="copy-link-title">{t("notes.whichLink")}</CopyLinkTitle>
+            <Button
+              type="button"
+              onClick={async () => {
+                const link = `${window.location.origin}/notes/${currentProjectId}`;
+                try {
+                  if (!linkAccess) {
+                    await updateDoc(doc(db, "notebooks", currentProjectId), {
+                      linkAccess: true,
+                    });
+                    setLinkAccess(true);
+                  }
+                  await copyText(link);
+                  setCopyLinkOpen(false);
+                  alert(t("notes.copiedViewLink"));
+                } catch {
+                  alert(t("notes.copyFailed"));
+                }
+              }}
+            >
+              {t("notes.viewLink")}
+            </Button>
+            <Button
+              type="button"
+              onClick={async () => {
+                try {
+                  const token = await getOrCreateEditToken("notebooks", currentProjectId);
+                  const link = `${window.location.origin}/notes/${currentProjectId}?edit=${token}`;
+                  await copyText(link);
+                  setCopyLinkOpen(false);
+                  alert(t("notes.copiedEditLink"));
+                } catch (copyError) {
+                  alert(copyError instanceof Error ? copyError.message : t("notes.copyFailed"));
+                }
+              }}
+            >
+              {t("notes.editLink")}
+            </Button>
+            <Button type="button" onClick={() => setCopyLinkOpen(false)}>
+              {t("editor.cancel")}
+            </Button>
+          </CopyLinkDialog>
+        </CopyLinkBackdrop>
+      )}
       {shareDialogOpen && currentProjectId && isOwner && (
         <ResourceShareDialog
           collectionName="notebooks"
@@ -2285,52 +2987,16 @@ export default function Notes() {
           resourcePath={`/notes/${encodeURIComponent(currentProjectId)}`}
           sharedWith={sharedReaders}
           linkAccess={linkAccess}
-          editorManagement={
-            <>
-              <h3 style={{ margin: "18px 0 8px", color: "#e8edf2", fontSize: 15 }}>
-                {t("notes.manageEditors")}
-              </h3>
-              <p style={{ margin: "0 0 12px", color: "#c4ced7", fontSize: 14, lineHeight: 1.5 }}>
-                Add someone by nickname to let them edit this notebook.
-              </p>
-              <AccessRow>
-                <AccessInput
-                  value={inviteNickname}
-                  placeholder="Nickname"
-                  aria-label="Editor nickname"
-                  onChange={(event) => setInviteNickname(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      void handleAddEditor();
-                    }
-                  }}
-                />
-                <Button type="button" disabled={accessBusy} onClick={() => void handleAddEditor()}>
-                  Add
-                </Button>
-              </AccessRow>
-              {accessError ? <ErrorMessage role="alert">{accessError}</ErrorMessage> : null}
-              <AccessList>
-                {editors.length === 0 ? (
-                  <AccessItem>No editors have been added.</AccessItem>
-                ) : (
-                  editors.map((entry) => (
-                    <AccessItem key={entry.uid}>
-                      <span>{entry.nickname}</span>
-                      <DeleteIconButton
-                        type="button"
-                        disabled={accessBusy}
-                        onClick={() => void handleRemoveEditor(entry.uid)}
-                      >
-                        Remove
-                      </DeleteIconButton>
-                    </AccessItem>
-                  ))
-                )}
-              </AccessList>
-            </>
-          }
+          editors={editors}
+          editLinkAccess={editLinkAccess}
+          editorsCanManageNoticePassword={editorsCanManageNoticePassword}
+          blockedViewers={blockedViewers}
+          blockedEditors={blockedEditors}
+          onEditorsChange={setEditors}
+          onEditLinkAccessChange={setEditLinkAccess}
+          onEditorsCanManageNoticePasswordChange={setEditorsCanManageNoticePassword}
+          onBlockedViewersChange={setBlockedViewers}
+          onBlockedEditorsChange={setBlockedEditors}
           onSharedWithChange={setSharedReaders}
           onLinkAccessChange={setLinkAccess}
           onClose={() => setShareDialogOpen(false)}

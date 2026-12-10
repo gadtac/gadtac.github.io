@@ -147,6 +147,7 @@ const languageOptions: { value: LanguageCode; label: TranslationKey }[] = [
   { value: "zh-CN", label: "language.zh-CN" },
   { value: "zh-TW", label: "language.zh-TW" },
   { value: "ko", label: "language.ko" },
+  { value: "ko-HJ", label: "language.ko-HJ" },
   { value: "ja", label: "language.ja" },
 ];
 
@@ -186,6 +187,7 @@ export default function SiteFooter() {
         <LinkColumn aria-label={t("footer.tools")}>
           <ColumnTitle>{t("footer.tools")}</ColumnTitle>
           <FooterLink to="/notes">{t("footer.notes")}</FooterLink>
+          <FooterLink to="/assistant">{t("footer.assistant")}</FooterLink>
           <FooterLink to="/create-problem">{t("footer.createGadtac")}</FooterLink>
           <FooterLink to="/profile">{t("footer.profile")}</FooterLink>
           <FooterLink to="/privacy-policy" style={{ fontWeight: 700, textDecoration: "underline" }}>

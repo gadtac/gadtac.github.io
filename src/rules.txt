@@ -536,18 +536,36 @@ service cloud.firestore {
           );
       }
 
+      function isBlockedViewer() {
+        return signedIn()
+          && resource.data.get("blockedViewers", []) is list
+          && request.auth.uid in resource.data.get("blockedViewers", []);
+      }
+
+      function isBlockedEditor() {
+        return signedIn()
+          && resource.data.get("blockedEditors", []) is list
+          && request.auth.uid in resource.data.get("blockedEditors", []);
+      }
+
       allow read: if signedIn()
         && (
           isNotebookOwner()
-          || isNotebookEditor()
-          || isNotebookReader()
           || isAdmin()
-          || resource.data.get("linkAccess", false) == true
+          || (
+            !isBlockedViewer()
+            && (
+              isNotebookEditor()
+              || isNotebookReader()
+              || resource.data.get("linkAccess", true) == true
+              || resource.data.get("editLinkAccess", false) == true
           || resource.data.get("coursePublicAccess", false) == true
           || resource.data.get("courseLinkAccess", false) == true
           || (
             resource.data.get("courseReaders", []) is list
             && request.auth.uid in resource.data.get("courseReaders", [])
+          )
+            )
           )
         );
       allow read: if signedIn()
@@ -570,17 +588,25 @@ service cloud.firestore {
         )
         && (
           !("kind" in request.resource.data)
-          || request.resource.data.kind in ["notebook", "list", "spreadsheet"]
+          || request.resource.data.kind in ["notebook", "list", "spreadsheet", "flashcard"]
+        )
+        && (
+          !request.resource.data.keys().hasAny(["cards"])
+          || request.resource.data.cards is list
         );
 
       allow update: if signedIn()
-        && (isNotebookOwner() || isAdmin() || isNotebookEditor())
+        && (
+          isNotebookOwner()
+          || isAdmin()
+          || (isNotebookEditor() && !isBlockedViewer() && !isBlockedEditor())
+        )
         && request.resource.data.authors == resource.data.authors
         && request.resource.data.owner == resource.data.owner
         && request.resource.data.title is string
         && request.resource.data.context is string
         && request.resource.data.diff(resource.data).affectedKeys()
-          .hasOnly(["title", "context", "pages", "items", "grid", "kind", "readers", "linkAccess", "courseReaders", "coursePublicAccess", "courseLinkAccess", "updatedAt"])
+          .hasOnly(["title", "context", "pages", "items", "grid", "cards", "kind", "readers", "linkAccess", "editLinkAccess", "notice", "noticePasswordHash", "noticeEnabled", "editorsCanManageNoticePassword", "blockedViewers", "blockedEditors", "courseReaders", "coursePublicAccess", "courseLinkAccess", "updatedAt"])
         && (
           !request.resource.data.diff(resource.data).affectedKeys().hasAny(["readers"])
           || request.resource.data.readers is list
@@ -588,6 +614,49 @@ service cloud.firestore {
         && (
           !request.resource.data.diff(resource.data).affectedKeys().hasAny(["linkAccess"])
           || request.resource.data.linkAccess is bool
+        )
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(["editLinkAccess"])
+          || request.resource.data.editLinkAccess is bool
+        )
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(["notice"])
+          || request.resource.data.notice is string
+        )
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(["noticePasswordHash"])
+          || request.resource.data.noticePasswordHash is string
+        )
+        && (
+          isNotebookOwner()
+          || isAdmin()
+          || resource.data.get("editorsCanManageNoticePassword", false) == true
+          || !request.resource.data.diff(resource.data).affectedKeys().hasAny(["noticePasswordHash"])
+        )
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(["editorsCanManageNoticePassword"])
+          || (
+            (isNotebookOwner() || isAdmin())
+            && request.resource.data.editorsCanManageNoticePassword is bool
+          )
+        )
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(["blockedViewers"])
+          || (
+            (isNotebookOwner() || isAdmin())
+            && request.resource.data.blockedViewers is list
+          )
+        )
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(["blockedEditors"])
+          || (
+            (isNotebookOwner() || isAdmin())
+            && request.resource.data.blockedEditors is list
+          )
+        )
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(["noticeEnabled"])
+          || request.resource.data.noticeEnabled is bool
         )
         && (
           !request.resource.data.diff(resource.data).affectedKeys().hasAny(["courseReaders"])
@@ -603,7 +672,30 @@ service cloud.firestore {
         )
         && (
           !("kind" in request.resource.data)
-          || request.resource.data.kind in ["notebook", "list", "spreadsheet"]
+          || request.resource.data.kind in ["notebook", "list", "spreadsheet", "flashcard"]
+        )
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(["cards"])
+          || request.resource.data.cards is list
+        );
+
+      allow update: if signedIn()
+        && resource.data.get("editLinkAccess", false) == true
+        && !isBlockedViewer()
+        && !isBlockedEditor()
+        && request.resource.data.authors == resource.data.authors
+        && request.resource.data.owner == resource.data.owner
+        && request.resource.data.title is string
+        && request.resource.data.context is string
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(["title", "context", "pages", "items", "grid", "cards", "kind", "updatedAt"])
+        && (
+          !("kind" in request.resource.data)
+          || request.resource.data.kind in ["notebook", "list", "spreadsheet", "flashcard"]
+        )
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(["cards"])
+          || request.resource.data.cards is list
         );
 
       allow delete: if signedIn()
@@ -619,16 +711,45 @@ service cloud.firestore {
         allow list: if ownsNotebookDoc();
         allow create: if signedIn()
           && (
-            (
+            ownsNotebookDoc()
+            || (
               editorUid == request.auth.uid
               && request.resource.data.token is string
               && exists(/databases/$(database)/documents/notebooks/$(notebookId)/editTokens/$(request.resource.data.token))
+              && !(
+                get(/databases/$(database)/documents/notebooks/$(notebookId)).data.get("blockedEditors", []) is list
+                && request.auth.uid in get(/databases/$(database)/documents/notebooks/$(notebookId)).data.get("blockedEditors", [])
+              )
+              && !(
+                get(/databases/$(database)/documents/notebooks/$(notebookId)).data.get("blockedViewers", []) is list
+                && request.auth.uid in get(/databases/$(database)/documents/notebooks/$(notebookId)).data.get("blockedViewers", [])
+              )
             )
-            || ownsNotebookDoc()
           );
         allow delete: if signedIn()
           && (editorUid == request.auth.uid || ownsNotebookDoc());
         allow update: if ownsNotebookDoc();
+      }
+
+      match /noticeLock/{lockId} {
+        allow read: if ownsNotebookDoc()
+          || (
+            signedIn()
+            && exists(/databases/$(database)/documents/notebooks/$(notebookId)/editors/$(request.auth.uid))
+            && get(/databases/$(database)/documents/notebooks/$(notebookId)).data.get("editorsCanManageNoticePassword", false) == true
+          );
+        allow create, update: if ownsNotebookDoc()
+          || (
+            signedIn()
+            && exists(/databases/$(database)/documents/notebooks/$(notebookId)/editors/$(request.auth.uid))
+            && get(/databases/$(database)/documents/notebooks/$(notebookId)).data.get("editorsCanManageNoticePassword", false) == true
+          );
+        allow delete: if ownsNotebookDoc()
+          || (
+            signedIn()
+            && exists(/databases/$(database)/documents/notebooks/$(notebookId)/editors/$(request.auth.uid))
+            && get(/databases/$(database)/documents/notebooks/$(notebookId)).data.get("editorsCanManageNoticePassword", false) == true
+          );
       }
     }
 
@@ -1858,7 +1979,12 @@ service cloud.firestore {
         && request.resource.data.ownerUID == request.auth.uid
         && request.resource.data.name is string
         && request.resource.data.categoryType is string
-        && request.resource.data.category is string;
+        && request.resource.data.category is string
+        && (
+          !("official" in request.resource.data)
+          || request.resource.data.official == false
+          || (isAdmin() && request.resource.data.official == true)
+        );
 
       allow update: if signedIn()
         && (
@@ -1867,6 +1993,10 @@ service cloud.firestore {
           || request.resource.data.diff(resource.data)
               .affectedKeys()
               .hasOnly(["forumCount", "chatCount"])
+        )
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(["official"])
+          || isAdmin()
         );
 
       allow delete: if signedIn()

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
   arrayRemove,
   arrayUnion,
@@ -13,7 +13,14 @@ import {
 import { Link } from "react-router-dom";
 import styled from "styled-components";
 import { auth, db } from "../firebase";
-import { copyText } from "../game/edit-share";
+import {
+  copyText,
+  getOrCreateEditToken,
+  grantEditorAccess,
+  revokeEditorAccess,
+  type SharedEditor,
+} from "../game/edit-share";
+import { getUserDocument } from "../user-document";
 import { syncCourseItemAccess } from "../game/course-item-access";
 import { useLanguage } from "../language";
 
@@ -197,6 +204,22 @@ const Message = styled.p<{ $error?: boolean }>`
   font-size: 13px;
 `;
 
+const TabRow = styled.div`
+  display: flex;
+  gap: 8px;
+  margin-bottom: 14px;
+`;
+
+const TabButton = styled.button<{ $active?: boolean }>`
+  padding: 7px 12px;
+  border-radius: 999px;
+  border: 1px solid ${({ $active }) => ($active ? "#3b82f6" : "#314152")};
+  background: ${({ $active }) => ($active ? "#1d4ed8" : "#141a21")};
+  color: #f8fafc;
+  font-weight: 800;
+  cursor: pointer;
+`;
+
 export default function ResourceShareDialog({
   collectionName,
   resourceId,
@@ -204,7 +227,16 @@ export default function ResourceShareDialog({
   resourcePath,
   sharedWith,
   linkAccess,
-  editorManagement,
+  editors,
+  editLinkAccess = false,
+  editorsCanManageNoticePassword = false,
+  blockedViewers = [],
+  blockedEditors = [],
+  onEditorsChange,
+  onEditLinkAccessChange,
+  onEditorsCanManageNoticePasswordChange,
+  onBlockedViewersChange,
+  onBlockedEditorsChange,
   onSharedWithChange,
   onLinkAccessChange,
   onClose,
@@ -215,7 +247,16 @@ export default function ResourceShareDialog({
   resourcePath: string;
   sharedWith: string[];
   linkAccess: boolean;
-  editorManagement?: ReactNode;
+  editors?: SharedEditor[];
+  editLinkAccess?: boolean;
+  editorsCanManageNoticePassword?: boolean;
+  blockedViewers?: string[];
+  blockedEditors?: string[];
+  onEditorsChange?: (editors: SharedEditor[]) => void;
+  onEditLinkAccessChange?: (enabled: boolean) => void;
+  onEditorsCanManageNoticePasswordChange?: (enabled: boolean) => void;
+  onBlockedViewersChange?: (uids: string[]) => void;
+  onBlockedEditorsChange?: (uids: string[]) => void;
   onSharedWithChange: (uids: string[]) => void;
   onLinkAccessChange: (enabled: boolean) => void;
   onClose: () => void;
@@ -229,6 +270,14 @@ export default function ResourceShareDialog({
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const [permissionTab, setPermissionTab] = useState<"editors" | "viewers">("viewers");
+  const [hideEditors, setHideEditors] = useState(false);
+  const [blockNickname, setBlockNickname] = useState("");
+  const [blockedPeople, setBlockedPeople] = useState<SharedPerson[]>([]);
+  const permissionTabs = editors !== undefined;
+  const editing = permissionTabs && permissionTab === "editors";
+  const shareKind = collectionName === "notebooks" || collectionName === "localProblems" ? collectionName : null;
+  const linkOpen = editing ? editLinkAccess : linkAccess;
   const sharedWithKey = sharedWith.join("|");
   const describeError = (value: unknown) => {
     const code =
@@ -298,6 +347,34 @@ export default function ResourceShareDialog({
     };
   }, [sharedWithKey, t]);
 
+  const blockedKey = `${blockedEditors.join("|")}::${blockedViewers.join("|")}`;
+  useEffect(() => {
+    if (!permissionTabs) return;
+    let active = true;
+    const ids = editing ? blockedEditors : blockedViewers;
+    void (async () => {
+      try {
+        const users = await getDocs(collection(db, "users"));
+        const loaded = ids.map((uid) => {
+          const profile = users.docs.find(
+            (entry) => entry.id === uid || entry.data().id === uid
+          );
+          const value = profile?.data().nickname;
+          return {
+            uid,
+            nickname: typeof value === "string" && value.trim() ? value.trim() : uid,
+          };
+        });
+        if (active) setBlockedPeople(loaded);
+      } catch (loadError) {
+        console.error("Could not load blocked people:", loadError);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [permissionTabs, editing, blockedKey, blockedEditors, blockedViewers]);
+
   useEffect(() => {
     let active = true;
     const loadGroups = async () => {
@@ -365,6 +442,44 @@ export default function ResourceShareDialog({
     };
   }, [t]);
 
+  const replaceEditors = (next: SharedEditor[]) => {
+    onEditorsChange?.(next);
+  };
+
+  const editorNickname = async (uid: string) => {
+    try {
+      const snapshot = await getUserDocument(uid);
+      const value = snapshot?.data()?.nickname;
+      if (typeof value === "string" && value.trim()) return value.trim();
+    } catch {
+      // The uid is still a usable label.
+    }
+    return uid;
+  };
+
+  const updateEditorList = async (uids: string[], add: boolean) => {
+    if (!shareKind || !editors) return;
+    if (add) {
+      const granted = await Promise.all(
+        uids
+          .filter((uid) => !editors.some((entry) => entry.uid === uid))
+          .map(async (uid) => {
+            const nickname = await editorNickname(uid);
+            await grantEditorAccess(shareKind, resourceId, uid, nickname);
+            return { uid, nickname };
+          })
+      );
+      replaceEditors([...granted, ...editors]);
+      return;
+    }
+    await Promise.all(
+      uids
+        .filter((uid) => editors.some((entry) => entry.uid === uid))
+        .map((uid) => revokeEditorAccess(shareKind, resourceId, uid))
+    );
+    replaceEditors(editors.filter((entry) => !uids.includes(entry.uid)));
+  };
+
   const updateAccessList = async (uids: string[], add: boolean) => {
     if (collectionName === "courses" || collectionName === "problemSets") {
       if (collectionName === "courses") {
@@ -397,10 +512,11 @@ export default function ResourceShareDialog({
     const group = groups.find((candidate) => candidate.key === selectedGroup);
     if (!group || working) return;
     const currentUid = auth.currentUser?.uid;
+    const currentIds = editing ? (editors ?? []).map((entry) => entry.uid) : sharedWith;
     const members = group.memberIds.filter(
       (uid) =>
         uid !== currentUid &&
-        (add ? !sharedWith.includes(uid) : sharedWith.includes(uid))
+        (add ? !currentIds.includes(uid) : currentIds.includes(uid))
     );
     if (members.length === 0) {
       setMessage(t(add ? "resourceShare.noNewGroupMembers" : "resourceShare.noGroupMembers"));
@@ -410,7 +526,8 @@ export default function ResourceShareDialog({
     setError("");
     setMessage("");
     try {
-      await updateAccessList(members, add);
+      if (editing) await updateEditorList(members, add);
+      else await updateAccessList(members, add);
       setMessage(
         t(add ? "resourceShare.groupMembersAdded" : "resourceShare.groupMembersRemoved", {
           count: members.length,
@@ -451,17 +568,80 @@ export default function ResourceShareDialog({
         setError(t("resourceShare.self"));
         return;
       }
-      if (sharedWith.includes(uid)) {
+      const currentIds = editing ? (editors ?? []).map((entry) => entry.uid) : sharedWith;
+      if (currentIds.includes(uid)) {
         setMessage(t("resourceShare.alreadyShared"));
         return;
       }
 
-      await updateAccessList([uid], true);
+      if (editing) await updateEditorList([uid], true);
+      else await updateAccessList([uid], true);
       setNickname("");
       setMessage(t("resourceShare.accessGranted"));
     } catch (shareError) {
       console.error("Could not grant private resource access:", shareError);
       setError(describeError(shareError));
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const changeBlock = async (uid: string, add: boolean, knownNickname?: string) => {
+    const current = editing ? blockedEditors : blockedViewers;
+    const next = add
+      ? Array.from(new Set([...current, uid]))
+      : current.filter((id) => id !== uid);
+    await updateDoc(doc(db, collectionName, resourceId), {
+      [editing ? "blockedEditors" : "blockedViewers"]: next,
+    });
+    if (editing) onBlockedEditorsChange?.(next);
+    else onBlockedViewersChange?.(next);
+    if (add) {
+      const label = knownNickname || (await editorNickname(uid));
+      setBlockedPeople((people) => [{ uid, nickname: label }, ...people.filter((person) => person.uid !== uid)]);
+    } else {
+      setBlockedPeople((people) => people.filter((person) => person.uid !== uid));
+    }
+  };
+
+  const blockPerson = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const requestedNickname = blockNickname.trim();
+    if (!requestedNickname || working) return;
+    setWorking(true);
+    setError("");
+    setMessage("");
+    try {
+      const users = await getDocs(collection(db, "users"));
+      const matchingDocs = users.docs.filter(
+        (entry) => entry.data().nickname === requestedNickname
+      );
+      if (matchingDocs.length === 0) {
+        setError(t("resourceShare.userNotFound"));
+        return;
+      }
+      if (matchingDocs.length > 1) {
+        throw new Error("More than one account has this nickname.");
+      }
+      const profile = matchingDocs[0];
+      const profileData = profile.data();
+      const uid = typeof profileData.id === "string" ? profileData.id : profile.id;
+      if (!uid || uid === auth.currentUser?.uid) {
+        setError(t("resourceShare.self"));
+        return;
+      }
+      const current = editing ? blockedEditors : blockedViewers;
+      if (current.includes(uid)) {
+        setMessage(t("notes.alreadyBlocked"));
+        return;
+      }
+      const label = typeof profileData.nickname === "string" ? profileData.nickname : requestedNickname;
+      await changeBlock(uid, true, label);
+      setBlockNickname("");
+      setMessage(t("notes.userBlocked"));
+    } catch (blockError) {
+      console.error("Could not block this person:", blockError);
+      setError(describeError(blockError));
     } finally {
       setWorking(false);
     }
@@ -473,7 +653,8 @@ export default function ResourceShareDialog({
     setError("");
     setMessage("");
     try {
-      await updateAccessList([uid], false);
+      if (editing) await updateEditorList([uid], false);
+      else await updateAccessList([uid], false);
       setMessage(t("resourceShare.accessRevoked"));
     } catch (revokeError) {
       console.error("Could not revoke private resource access:", revokeError);
@@ -488,6 +669,12 @@ export default function ResourceShareDialog({
     setMessage("");
     setWorking(true);
     try {
+      if (editing && shareKind) {
+        const token = await getOrCreateEditToken(shareKind, resourceId);
+        await copyText(`${window.location.origin}${resourcePath}?edit=${token}`);
+        setMessage(t("notes.copiedEditLink"));
+        return;
+      }
       if (!linkAccess) {
         if (collectionName === "courses") {
           const ownerUID = auth.currentUser?.uid;
@@ -515,6 +702,16 @@ export default function ResourceShareDialog({
     setError("");
     setMessage("");
     try {
+      if (editing) {
+        await updateDoc(doc(db, collectionName, resourceId), {
+          editLinkAccess: !editLinkAccess,
+        });
+        onEditLinkAccessChange?.(!editLinkAccess);
+        setMessage(
+          t(editLinkAccess ? "resourceShare.linkAccessDisabled" : "resourceShare.linkAccessEnabled")
+        );
+        return;
+      }
       if (collectionName === "courses") {
         const ownerUID = auth.currentUser?.uid;
         if (!ownerUID) throw new Error("You must be signed in to share this course.");
@@ -538,20 +735,71 @@ export default function ResourceShareDialog({
     }
   };
 
+  const editorIds = new Set((editors ?? []).map((entry) => entry.uid));
+  const viewerRows = [
+    ...people,
+    ...(editors ?? [])
+      .filter((entry) => !people.some((person) => person.uid === entry.uid))
+      .map((entry) => ({ uid: entry.uid, nickname: entry.nickname || entry.uid })),
+  ].filter((person) => !(hideEditors && editorIds.has(person.uid)));
+  const accessRows = editing
+    ? (editors ?? []).map((entry) => ({
+        uid: entry.uid,
+        nickname: entry.nickname || entry.uid,
+        canRevoke: true,
+      }))
+    : viewerRows.map((person) => ({
+        ...person,
+        canRevoke: sharedWith.includes(person.uid),
+      }));
+  const listLoading = editing ? false : loadingPeople;
+
   return (
     <Backdrop>
       <Dialog aria-labelledby="resource-share-title" aria-modal="true" role="dialog">
         <Header>
           <div>
-            <Title id="resource-share-title">{t("resourceShare.title")}</Title>
+            <Title id="resource-share-title">
+              {permissionTabs ? t("notes.manageEditors") : t("resourceShare.title")}
+            </Title>
             <ResourceTitle>{resourceTitle}</ResourceTitle>
           </div>
           <CloseButton type="button" aria-label={t("resourceShare.close")} onClick={onClose}>
             ×
           </CloseButton>
         </Header>
-        <Instruction>{t("resourceShare.instruction")}</Instruction>
-        {editorManagement}
+        {permissionTabs ? (
+          <TabRow>
+            <TabButton
+              type="button"
+              $active={permissionTab === "editors"}
+              onClick={() => {
+                setPermissionTab("editors");
+                setNickname("");
+                setBlockNickname("");
+                setError("");
+                setMessage("");
+              }}
+            >
+              {t("notes.permissionEditors")}
+            </TabButton>
+            <TabButton
+              type="button"
+              $active={permissionTab === "viewers"}
+              onClick={() => {
+                setPermissionTab("viewers");
+                setNickname("");
+                setBlockNickname("");
+                setError("");
+                setMessage("");
+              }}
+            >
+              {t("notes.permissionViewers")}
+            </TabButton>
+          </TabRow>
+        ) : (
+          <Instruction>{t("resourceShare.instruction")}</Instruction>
+        )}
         <ShareForm onSubmit={(event) => void grantAccess(event)}>
           <NicknameInput
             aria-label={t("resourceShare.nickname")}
@@ -574,9 +822,9 @@ export default function ResourceShareDialog({
           onClick={() => void toggleLinkAccess()}
           disabled={working}
         >
-          {t(linkAccess ? "resourceShare.disableLinkAccess" : "resourceShare.enableLinkAccess")}
+          {t(linkOpen ? "resourceShare.disableLinkAccess" : "resourceShare.enableLinkAccess")}
         </SecondaryButton>
-        {linkAccess && (
+        {linkOpen && (
           <SecondaryButton
             type="button"
             onClick={() => void copyLink()}
@@ -586,6 +834,41 @@ export default function ResourceShareDialog({
             {t("resourceShare.copyLink")}
           </SecondaryButton>
         )}
+        {editing ? (
+          <SecondaryButton
+            type="button"
+            disabled={working}
+            style={{ marginTop: 8 }}
+            onClick={() => {
+              void (async () => {
+                setWorking(true);
+                setError("");
+                setMessage("");
+                const next = !editorsCanManageNoticePassword;
+                try {
+                  await updateDoc(doc(db, collectionName, resourceId), {
+                    editorsCanManageNoticePassword: next,
+                  });
+                  onEditorsCanManageNoticePasswordChange?.(next);
+                  setMessage(
+                    t(next ? "notes.allowEditorPassword" : "notes.denyEditorPassword"),
+                  );
+                } catch (passwordAccessError) {
+                  console.error("Could not update editor password access:", passwordAccessError);
+                  setError(describeError(passwordAccessError));
+                } finally {
+                  setWorking(false);
+                }
+              })();
+            }}
+          >
+            {t(
+              editorsCanManageNoticePassword
+                ? "notes.denyEditorPassword"
+                : "notes.allowEditorPassword",
+            )}
+          </SecondaryButton>
+        ) : null}
         {error && <Message $error role="alert">{error}</Message>}
         {message && <Message role="status">{message}</Message>}
         <SectionTitle>{t("resourceShare.bulkGroups")}</SectionTitle>
@@ -618,28 +901,90 @@ export default function ResourceShareDialog({
           </RemoveButton>
         </ShareForm>
         <SectionTitle>{t("resourceShare.sharedWith")}</SectionTitle>
-        {loadingPeople ? (
+        {permissionTabs && !editing ? (
+          <SecondaryButton type="button" onClick={() => setHideEditors((current) => !current)}>
+            {t(hideEditors ? "notes.showEditorViewers" : "notes.hideEditorViewers")}
+          </SecondaryButton>
+        ) : null}
+        {listLoading ? (
           <Message>{t("common.loading")}</Message>
-        ) : people.length === 0 ? (
+        ) : accessRows.length === 0 ? (
           <Message>{t("resourceShare.noRecipients")}</Message>
         ) : (
           <PeopleList>
-            {people.map((person) => (
+            {accessRows.map((person) => (
               <PersonRow key={person.uid}>
                 <PersonLink to={`/profile/${encodeURIComponent(person.uid)}`}>
                   {person.nickname}
                 </PersonLink>
-                <RemoveButton
-                  type="button"
-                  disabled={working}
-                  onClick={() => void revokeAccess(person.uid)}
-                >
-                  {t("resourceShare.revoke")}
-                </RemoveButton>
+                {person.canRevoke ? (
+                  <RemoveButton
+                    type="button"
+                    disabled={working}
+                    onClick={() => void revokeAccess(person.uid)}
+                  >
+                    {t("resourceShare.revoke")}
+                  </RemoveButton>
+                ) : null}
               </PersonRow>
             ))}
           </PeopleList>
         )}
+        {permissionTabs ? (
+          <>
+            <SectionTitle>{t("notes.blocked")}</SectionTitle>
+            <Instruction>
+              {t(editing ? "notes.blockEditorsHelp" : "notes.blockViewersHelp")}
+            </Instruction>
+            <ShareForm onSubmit={(event) => void blockPerson(event)}>
+              <NicknameInput
+                aria-label={t("resourceShare.nickname")}
+                placeholder={t("resourceShare.nickname")}
+                value={blockNickname}
+                onChange={(event) => setBlockNickname(event.target.value)}
+                autoComplete="off"
+              />
+              <RemoveButton type="submit" disabled={working || !blockNickname.trim()}>
+                {t("notes.block")}
+              </RemoveButton>
+            </ShareForm>
+            {blockedPeople.length === 0 ? (
+              <Message>{t("notes.noBlocked")}</Message>
+            ) : (
+              <PeopleList>
+                {blockedPeople.map((person) => (
+                  <PersonRow key={person.uid}>
+                    <PersonLink to={`/profile/${encodeURIComponent(person.uid)}`}>
+                      {person.nickname}
+                    </PersonLink>
+                    <SecondaryButton
+                      type="button"
+                      disabled={working}
+                      onClick={() => {
+                        void (async () => {
+                          setWorking(true);
+                          setError("");
+                          setMessage("");
+                          try {
+                            await changeBlock(person.uid, false);
+                            setMessage(t("notes.blockRemoved"));
+                          } catch (unblockError) {
+                            console.error("Could not remove block:", unblockError);
+                            setError(describeError(unblockError));
+                          } finally {
+                            setWorking(false);
+                          }
+                        })();
+                      }}
+                    >
+                      {t("notes.unblock")}
+                    </SecondaryButton>
+                  </PersonRow>
+                ))}
+              </PeopleList>
+            )}
+          </>
+        ) : null}
       </Dialog>
     </Backdrop>
   );

@@ -32,6 +32,21 @@ export const BADGE_CATALOG: BadgeDef[] = [
       description: `Continue your streak for ${days} days`,
     };
   }),
+  {
+    id: "comment_10",
+    name: "Footnote",
+    description: "Leave 10 comments",
+  },
+  {
+    id: "comment_100",
+    name: "Marginalia",
+    description: "Leave 100 comments",
+  },
+  {
+    id: "comment_1000",
+    name: "Scholiast",
+    description: "Leave 1,000 comments",
+  },
 ];
 
 export const BADGE_BY_ID = Object.fromEntries(
@@ -88,13 +103,22 @@ export function computeRating(input: {
   };
 }
 
-export function earnedBadgeIds(solvedCount: number, streak: number) {
+export function earnedBadgeIds(solvedCount: number, streak: number, commentCount = 0) {
   const ids: string[] = [];
   if (solvedCount >= 1) ids.push("gadtac");
   for (let power = 1; power <= 10; power += 1) {
     if (streak >= 2 ** power) ids.push(`two_power_${power}`);
   }
+  if (commentCount >= 10) ids.push("comment_10");
+  if (commentCount >= 100) ids.push("comment_100");
+  if (commentCount >= 1000) ids.push("comment_1000");
   return ids;
+}
+
+export function commentCountFrom(value: unknown) {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : 0;
 }
 
 export function badgesFromIds(ids: string[]) {

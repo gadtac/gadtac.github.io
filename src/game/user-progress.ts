@@ -10,7 +10,14 @@ import {
 } from "firebase/firestore";
 import { db } from "../firebase";
 import { displayDifficulty } from "./difficulty";
-import { BADGE_BY_ID, computeRating, earnedBadgeIds, ratingStatus, storedRatingStatusField } from "./rating";
+import {
+  BADGE_BY_ID,
+  commentCountFrom,
+  computeRating,
+  earnedBadgeIds,
+  ratingStatus,
+  storedRatingStatusField,
+} from "./rating";
 import { inspectRatingIntegrity, reportRatingMismatch } from "./mismatch-report";
 import { getUserDocument } from "../user-document";
 import { invalidateRatingCache } from "./rating-cache";
@@ -109,12 +116,29 @@ const CALCULATED_PROGRESS_CACHE_MS = 60_000;
 
 type SyncUserProgressOptions = { force?: boolean };
 
+function streakFrom(value: unknown) {
+  return typeof value === "number" && value > 0 ? Math.floor(value) : 0;
+}
+
+function badgesFor(data: {
+  solvedProblems?: unknown;
+  streak?: unknown;
+  commentCount?: unknown;
+}) {
+  return earnedBadgeIds(
+    asNumberArray(data.solvedProblems).length,
+    streakFrom(data.streak),
+    commentCountFrom(data.commentCount)
+  );
+}
+
 export function calculateUserProgress(
   uid: string,
   data: {
     solvedProblems?: unknown;
     nickname?: unknown;
     streak?: unknown;
+    commentCount?: unknown;
   },
   options: {
     difficultiesByNumber?: ReadonlyMap<number, string>;
@@ -123,12 +147,12 @@ export function calculateUserProgress(
 ): Promise<UserProgress> {
   const solved = asNumberArray(data.solvedProblems);
   const nickname = typeof data.nickname === "string" ? data.nickname.trim() : "";
-  const streak =
-    typeof data.streak === "number" && data.streak > 0 ? Math.floor(data.streak) : 0;
+  const streak = streakFrom(data.streak);
+  const commentCount = commentCountFrom(data.commentCount);
   const difficulties = options.difficultiesByNumber
     ? [...options.difficultiesByNumber.entries()].sort(([left], [right]) => left - right)
     : null;
-  const signature = JSON.stringify({ solved, nickname, streak, difficulties });
+  const signature = JSON.stringify({ solved, nickname, streak, commentCount, difficulties });
   const cached = calculatedProgressCache.get(uid);
   if (
     !options.force &&
@@ -160,7 +184,7 @@ export function calculateUserProgress(
     });
     return {
       ...breakdown,
-      badges: earnedBadgeIds(solved.length, streak),
+      badges: earnedBadgeIds(solved.length, streak, commentCount),
       createdProblemCount,
       contributionCount,
       solvedCount: solved.length,
@@ -238,7 +262,7 @@ async function performUserProgressSync(
     createdCount: createdProblemCount,
     contributionCount,
   });
-  const badges = earnedBadgeIds(solved.length, streak);
+  let badges = badgesFor(data);
   const ratingToKeep = breakdown.rating;
   const tierToKeep = ratingStatus(ratingToKeep);
   const patch = {
@@ -255,6 +279,7 @@ async function performUserProgressSync(
     if (!latestUserDoc.exists()) return;
 
     const latestData = latestUserDoc.data();
+    badges = badgesFor(latestData);
     mismatch = inspectRatingIntegrity({
       storedRating: latestData.rating,
       storedStatus: storedRatingStatusField(latestData),
@@ -315,6 +340,7 @@ async function performUserProgressSync(
 
     transaction.update(userDoc.ref, {
       ...patch,
+      badges,
       ...(notifications.length > 0
         ? { notifications: arrayUnion(...notifications) }
         : {}),
@@ -373,8 +399,6 @@ export async function backfillAllUserProgress() {
     const uid = String(data.id || userDoc.id);
     const solved = asNumberArray(data.solvedProblems);
     const nickname = String(data.nickname || "").trim();
-    const streak =
-      typeof data.streak === "number" && data.streak > 0 ? Math.floor(data.streak) : 0;
     const difficulties = solved.map(
       (number) => difficultyByNumber.get(number) || "0"
     );
@@ -386,7 +410,7 @@ export async function backfillAllUserProgress() {
       createdCount: createdProblemCount,
       contributionCount,
     });
-    const badges = earnedBadgeIds(solved.length, streak);
+    const badges = badgesFor(data);
     const mismatch = inspectRatingIntegrity({
       storedRating: data.rating,
       storedStatus: storedRatingStatusField(data),
@@ -412,4 +436,42 @@ export async function backfillAllUserProgress() {
   }
 
   return { users: usersSnap.size, updated };
+}
+
+export async function recordUserComment(uid: string) {
+  const userDoc = await getUserDocument(uid);
+  if (!userDoc?.exists()) return;
+  await runTransaction(db, async (transaction) => {
+    const latest = await transaction.get(userDoc.ref);
+    if (!latest.exists()) return;
+    const latestData = latest.data();
+    const commentCount = commentCountFrom(latestData.commentCount) + 1;
+    const previousBadges = Array.isArray(latestData.badges)
+      ? latestData.badges.filter((id): id is string => typeof id === "string")
+      : [];
+    const badges = earnedBadgeIds(
+      asNumberArray(latestData.solvedProblems).length,
+      streakFrom(latestData.streak),
+      commentCount
+    );
+    const timestamp = new Date().toISOString();
+    const notifications = badges
+      .filter((id) => !previousBadges.includes(id))
+      .map((id) => ({
+        id: `${uid}-badge-${id}-${timestamp}`,
+        message: `You earned the ${BADGE_BY_ID[id]?.name || id} badge!`,
+        isFromSystem: true,
+        isRead: false,
+        timestamp,
+        redirectedTo: "/badges",
+      }));
+    transaction.update(userDoc.ref, {
+      commentCount,
+      badges,
+      ...(notifications.length > 0
+        ? { notifications: arrayUnion(...notifications) }
+        : {}),
+    });
+  });
+  calculatedProgressCache.delete(uid);
 }

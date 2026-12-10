@@ -3,6 +3,9 @@ import { createPortal } from "react-dom";
 import styled from "styled-components";
 import { normalizeTexDelimiters } from "../game/latex-markdown";
 import { DROPDOWN_CLOSE_DELAY_MS } from "../game/dropdown";
+import { useLanguage } from "../language";
+import { EquationBlockButton } from "./equation-blocks";
+import EditorShortcutsButton from "./editor-shortcuts-button";
 
 export type MarkdownPatch = {
   text: string;
@@ -134,6 +137,37 @@ function quotePatch(value: string, from: number, to: number): MarkdownPatch {
   return replaceBlock(value, start, end, next);
 }
 
+function textFilePatch(value: string, from: number, to: number): MarkdownPatch {
+  const selected = value.slice(from, to).replace(/^\n+|\n+$/g, "");
+  const body = selected || "text";
+  const atLineStart = from === 0 || value[from - 1] === "\n";
+  const prefix = atLineStart ? "" : "\n";
+  const suffix = to < value.length && value[to] !== "\n" ? "\n" : "";
+  const name = "foobar";
+  const open = `${prefix}${name}\`\`\`text\n`;
+  const block = `${open}${body}\n\`\`\`${suffix}`;
+  const nameStart = from + prefix.length;
+  return {
+    text: value.slice(0, from) + block + value.slice(to),
+    start: nameStart,
+    end: nameStart + name.length,
+  };
+}
+
+function buttonPatch(value: string, from: number, to: number): MarkdownPatch {
+  const selected = value.slice(from, to).replace(/\s+/g, " ").trim();
+  const label = selected || "Button";
+  const href = "url";
+  const open = `<button href="`;
+  const block = `${open}${href}" color="#1d9bf0">${label}</button>`;
+  const hrefStart = from + open.length;
+  return {
+    text: value.slice(0, from) + block + value.slice(to),
+    start: hrefStart,
+    end: hrefStart + href.length,
+  };
+}
+
 function codePatch(value: string, from: number, to: number): MarkdownPatch {
   const selected = value.slice(from, to);
   if (from === to || selected.includes("\n")) {
@@ -235,6 +269,9 @@ const MdButton = styled.button<{ $active?: boolean }>`
   color: #fff;
   font-size: 13px;
   font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
   line-height: 1;
 
@@ -301,12 +338,20 @@ const TableCell = styled.button<{ $on: boolean }>`
 
 type MarkdownToolbarProps = {
   disabled?: boolean;
+  autoPair: boolean;
+  onAutoPairChange: (enabled: boolean) => void;
   onApply: (patcher: MarkdownPatcher) => void;
 };
 
 const TABLE_GAP = 16;
 
-export default function MarkdownToolbar({ disabled, onApply }: MarkdownToolbarProps) {
+export default function MarkdownToolbar({
+  disabled,
+  autoPair,
+  onAutoPairChange,
+  onApply,
+}: MarkdownToolbarProps) {
+  const { t } = useLanguage();
   const [tableOpen, setTableOpen] = useState(false);
   const [hover, setHover] = useState({ rows: 2, cols: 2 });
   const [panelPos, setPanelPos] = useState({ top: 0, left: 0, bridgeTop: 0, bridgeLeft: 0, bridgeWidth: 0 });
@@ -434,18 +479,75 @@ export default function MarkdownToolbar({ disabled, onApply }: MarkdownToolbarPr
           );
         }
         return (
-          <MdButton
-            key={action.id}
-            type="button"
-            disabled={disabled}
-            title={action.title}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => onApply(action.patch)}
-          >
-            {action.label}
-          </MdButton>
+          <span key={action.id} style={{ display: "contents" }}>
+            <MdButton
+              type="button"
+              disabled={disabled}
+              title={action.title}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => onApply(action.patch)}
+            >
+              {action.label}
+            </MdButton>
+            {action.id === "code" ? (
+              <MdButton
+                type="button"
+                disabled={disabled}
+                title={t("widget.textFile")}
+                aria-label={t("widget.textFile")}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => onApply(textFilePatch)}
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="currentColor"
+                    d="M12 3a1 1 0 0 1 1 1v8.17l2.3-2.3a1 1 0 1 1 1.4 1.42l-4 4a1 1 0 0 1-1.4 0l-4-4a1 1 0 1 1 1.4-1.42L11 12.17V4a1 1 0 0 1 1-1z"
+                  />
+                  <path fill="currentColor" d="M5 19a1 1 0 0 1 1-1h12a1 1 0 1 1 0 2H6a1 1 0 0 1-1-1z" />
+                </svg>
+              </MdButton>
+            ) : null}
+            {action.id === "code" ? (
+              <MdButton
+                type="button"
+                disabled={disabled}
+                title={t("widget.actionButton")}
+                aria-label={t("widget.actionButton")}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => onApply(buttonPatch)}
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+                  <rect
+                    x="3"
+                    y="7"
+                    width="18"
+                    height="10"
+                    rx="3"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                  />
+                  <path d="M8 12h8" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+                </svg>
+              </MdButton>
+            ) : null}
+          </span>
         );
       })}
+      <Gap />
+      <MdButton
+        type="button"
+        $active={autoPair}
+        aria-pressed={autoPair}
+        disabled={disabled}
+        title="Toggle auto-insert for parentheses, brackets, braces, and math delimiters"
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => onAutoPairChange(!autoPair)}
+      >
+        ()
+      </MdButton>
+      <EquationBlockButton disabled={disabled} onApply={onApply} />
+      <EditorShortcutsButton disabled={disabled} onApply={onApply} />
     </Bar>
   );
 }

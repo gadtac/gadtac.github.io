@@ -2,6 +2,7 @@ import React, {
   forwardRef,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -50,10 +51,27 @@ import EditorSettingsModal, {
   stripPearlMarkers,
 } from "./editor-settings-modal";
 import PearlMenuModal from "./pearl-menu-modal";
+import { useStableMathPreview } from "./use-stable-math-preview";
+import {
+  autoPairEdit,
+  readAutoPairEnabled,
+  writeAutoPairEnabled,
+} from "../game/editor-autopair";
+import {
+  matchEditorShortcut,
+  readEditorShortcuts,
+} from "../game/editor-shortcuts";
 
 const previewSanitizeSchema = {
   ...defaultSchema,
   tagNames: Array.from(new Set([...(defaultSchema.tagNames ?? []), "u", "hr", "br", "sub", "sup"])),
+  attributes: {
+    ...defaultSchema.attributes,
+    code: [
+      ...(defaultSchema.attributes?.code ?? []),
+      ["dataFilename", /^[^\r\n\\/:*?"<>|]{1,80}$/],
+    ],
+  },
 };
 
 export const EditorPage = styled.div`
@@ -103,7 +121,7 @@ const EditorBody = styled.div`
   flex: 1;
   min-height: 0;
   gap: 10px;
-  overflow-y: auto;
+  overflow: hidden;
 `;
 
 export const ActiveBar = styled.div<{ $accent?: string }>`
@@ -211,6 +229,7 @@ const EditorOverlay = styled.div`
   border: 1px solid #394a59;
   border-radius: 10px;
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
 `;
 
 export const ProjectListItem = styled.li`
@@ -254,16 +273,36 @@ export const DeleteIconButton = styled.button`
 
 const EDITOR_LINE_HEIGHT = 1.75;
 
+const PinnedDetails = styled.div`
+  flex-shrink: 0;
+  max-height: 28vh;
+  overflow: auto;
+`;
+
+const FormatRow = styled.div`
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  min-width: 0;
+
+  > :first-child {
+    flex: 1;
+    min-width: 0;
+  }
+`;
+
 const ContentWrapper = styled.div`
   display: flex;
-  flex: 1 1 auto;
-  min-height: 420px;
+  flex: 1;
+  align-items: stretch;
+  min-height: 0;
   gap: 20px;
+  overflow: hidden;
   font-family: var(--gadtac-reading-font, "Courier New", Courier, monospace);
 
   @media (max-width: 700px) {
     flex-direction: column;
-    min-height: 280px;
     gap: 10px;
   }
 `;
@@ -272,6 +311,8 @@ const HighlightOverlay = styled.div<{ $compact?: boolean }>`
   position: absolute;
   inset: 0;
   padding: ${(props) => (props.$compact ? "12px 16px" : "20px")};
+  padding-bottom: ${(props) =>
+    props.$compact ? "12px" : "calc(20px + var(--gadtac-scroll-pad, 0px))"};
   font-size: ${(props) => (props.$compact ? "18px" : "16px")};
   font-family: var(--gadtac-reading-font, "Courier New", Courier, monospace);
   line-height: ${EDITOR_LINE_HEIGHT};
@@ -349,7 +390,10 @@ const FieldBox = styled.textarea<{ $compact?: boolean }>`
   flex: 1;
   width: 100%;
   height: 100%;
+  min-height: 0;
   padding: ${(props) => (props.$compact ? "12px 16px" : "20px")};
+  padding-bottom: ${(props) =>
+    props.$compact ? "12px" : "calc(20px + var(--gadtac-scroll-pad, 0px))"};
   font-size: ${(props) => (props.$compact ? "18px" : "16px")};
   border: none;
   outline: none;
@@ -379,7 +423,10 @@ const FieldWrapper = styled.div<{ $compact?: boolean }>`
       : `
     flex: 1;
     width: 0;
-    min-height: 280px;
+    min-height: 0;
+    height: auto;
+    display: flex;
+    flex-direction: column;
   `}
   background-color: #1e1e1e;
   border-radius: ${(props) => (props.$compact ? "8px" : "10px")};
@@ -392,8 +439,9 @@ const FieldWrapper = styled.div<{ $compact?: boolean }>`
 const PreviewBox = styled.div`
   flex: 1;
   width: 0;
-  min-height: 280px;
+  min-height: 0;
   padding: 20px;
+  padding-bottom: calc(20px + var(--gadtac-scroll-pad, 0px));
   overflow-y: auto;
   background-color: rgb(0, 57, 32);
   color: #ffffff;
@@ -464,13 +512,14 @@ const PreviewBox = styled.div`
     height: 0;
   }
   .md-table-wrap {
+    max-width: 100%;
     overflow-x: auto;
     margin: 0.8em 0;
   }
   table {
     display: table;
-    width: 100%;
-    min-width: 240px;
+    width: max-content;
+    max-width: max-content;
     margin: 0;
     border-collapse: collapse;
   }
@@ -493,6 +542,28 @@ const PreviewBox = styled.div`
     background: rgba(255, 255, 255, 0.04);
   }
 `;
+
+function setScrollPastEndPad(el: HTMLElement | null, height: number) {
+  if (!el) return;
+  el.style.setProperty(
+    "--gadtac-scroll-pad",
+    `${Math.max(0, Math.round(height * 0.5))}px`
+  );
+}
+
+function syncPreviewToEditor(
+  textarea: HTMLTextAreaElement,
+  preview: HTMLDivElement | null
+) {
+  if (!preview) return;
+  const editorMax = textarea.scrollHeight - textarea.clientHeight;
+  const previewMax = preview.scrollHeight - preview.clientHeight;
+  if (previewMax <= 0 || editorMax <= 0) {
+    preview.scrollTop = 0;
+    return;
+  }
+  preview.scrollTop = (textarea.scrollTop / editorMax) * previewMax;
+}
 
 function scrollTextareaToOffset(textarea: HTMLTextAreaElement, offset: number) {
   const style = window.getComputedStyle(textarea);
@@ -602,8 +673,11 @@ type GadtacTextEditorProps = {
   extra?: GadtacExtraField;
   readOnly?: boolean;
   toolbar?: React.ReactNode;
+  insertBar?: React.ReactNode;
   overlay?: React.ReactNode;
   editorBody?: React.ReactNode;
+  writePane?: React.ReactNode;
+  previewValue?: string;
   accent?: string;
   children?: React.ReactNode;
   onSave?: () => Promise<boolean | void> | boolean | void;
@@ -631,8 +705,11 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
       extra,
       readOnly = false,
       toolbar,
+      insertBar,
       overlay,
       editorBody,
+      writePane,
+      previewValue,
       accent,
       children,
       onSave,
@@ -654,8 +731,15 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
     const [currentMatchIndex, setCurrentMatchIndex] = useState(0);
     const [findTarget, setFindTarget] = useState<"main" | "extra">("main");
     const [showPearlMenu, setShowPearlMenu] = useState(false);
+    const [autoPair, setAutoPair] = useState(readAutoPairEnabled);
+    const previewMarkdown = useStableMathPreview(
+      preparePreviewMarkdown(stripPearlMarkers(previewValue ?? value))
+    );
 
     const mainRef = useRef<HTMLTextAreaElement>(null);
+    const previewRef = useRef<HTMLDivElement>(null);
+    const followBottomRef = useRef(false);
+    const editorScrollRef = useRef(0);
     const extraRef = useRef<HTMLTextAreaElement>(null);
     const mainHighlightRef = useRef<HTMLDivElement>(null);
     const extraHighlightRef = useRef<HTMLDivElement>(null);
@@ -670,6 +754,48 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
         redo: [] as TextHistoryEntry[],
       },
     });
+
+    useLayoutEffect(() => {
+      const textarea = mainRef.current;
+      if (!textarea) return;
+      setScrollPastEndPad(textarea.parentElement, textarea.clientHeight);
+      if (followBottomRef.current) {
+        scrollTextareaToOffset(textarea, textarea.selectionEnd);
+      } else {
+        textarea.scrollTop = editorScrollRef.current;
+      }
+      editorScrollRef.current = textarea.scrollTop;
+      syncOverlays(textarea, [mainHighlightRef.current, mainPearlRef.current]);
+    }, [value]);
+
+    useLayoutEffect(() => {
+      const textarea = mainRef.current;
+      const preview = previewRef.current;
+      if (preview) setScrollPastEndPad(preview, preview.clientHeight);
+      if (!followBottomRef.current) return;
+      followBottomRef.current = false;
+      if (!textarea || !preview) return;
+      const pinPreview = () => syncPreviewToEditor(textarea, preview);
+      pinPreview();
+      const frame = requestAnimationFrame(pinPreview);
+      return () => cancelAnimationFrame(frame);
+    }, [previewMarkdown]);
+
+    useEffect(() => {
+      const textarea = mainRef.current;
+      const preview = previewRef.current;
+      if (!textarea) return;
+      const apply = () => {
+        setScrollPastEndPad(textarea.parentElement, textarea.clientHeight);
+        if (preview) setScrollPastEndPad(preview, preview.clientHeight);
+        syncOverlays(textarea, [mainHighlightRef.current, mainPearlRef.current]);
+      };
+      apply();
+      const observer = new ResizeObserver(apply);
+      observer.observe(textarea);
+      if (preview) observer.observe(preview);
+      return () => observer.disconnect();
+    }, []);
 
     const valueRef = useRef(value);
     const extraValueRef = useRef(extra?.value ?? "");
@@ -1357,6 +1483,65 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
       };
     }, [editorSetting, showEditorSettingsModal, showPearlMenu, readOnly]);
 
+    const handleEditorKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      if (
+        !readOnly &&
+        !event.nativeEvent.isComposing &&
+        event.key === "Tab" &&
+        !event.shiftKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey
+      ) {
+        const textarea = event.currentTarget;
+        if (textarea.selectionStart === textarea.selectionEnd) {
+          const matched = matchEditorShortcut(
+            textarea.value,
+            textarea.selectionStart,
+            readEditorShortcuts()
+          );
+          if (matched) {
+            event.preventDefault();
+            const next =
+              textarea.value.slice(0, matched.start) +
+              matched.item.context +
+              textarea.value.slice(textarea.selectionStart);
+            const caret = matched.start + matched.item.context.length;
+            writeField(textarea, next);
+            setTimeout(() => {
+              textarea.focus();
+              textarea.setSelectionRange(caret, caret);
+              syncOverlays(textarea, overlaysFor(textarea));
+            }, 0);
+            return;
+          }
+        }
+      }
+      if (!autoPair || readOnly || event.nativeEvent.isComposing || event.defaultPrevented) return;
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      const textarea = event.currentTarget;
+      const edit = autoPairEdit(
+        textarea.value,
+        textarea.selectionStart,
+        textarea.selectionEnd,
+        event.key
+      );
+      if (!edit) return;
+      event.preventDefault();
+      if (edit.value === textarea.value) {
+        textarea.setSelectionRange(edit.selectionStart, edit.selectionEnd);
+        return;
+      }
+      writeField(textarea, edit.value);
+      const selectionStart = edit.selectionStart;
+      const selectionEnd = edit.selectionEnd;
+      setTimeout(() => {
+        textarea.focus();
+        textarea.setSelectionRange(selectionStart, selectionEnd);
+        syncOverlays(textarea, overlaysFor(textarea));
+      }, 0);
+    };
+
     const applyMarkdownPatch = (patcher: MarkdownPatcher) => {
       if (readOnly) return;
       const textarea = mainRef.current;
@@ -1394,12 +1579,23 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
             const textarea = event.currentTarget;
             const next = textarea.value;
             const changeStart = firstDifferentIndex(historyFor(textarea).value, next);
+            followBottomRef.current =
+              !compact &&
+              textarea.selectionStart === textarea.selectionEnd &&
+              textarea.selectionEnd >= next.length;
+            if (!compact) editorScrollRef.current = textarea.scrollTop;
             recordFieldChange(textarea, next, changeStart, changeStart);
             fieldOnChange(next);
           }}
-          onScroll={(event) =>
-            syncOverlays(event.currentTarget, [highlightRef.current, pearlRef.current])
-          }
+          onScroll={(event) => {
+            const textarea = event.currentTarget;
+            if (!compact) {
+              editorScrollRef.current = textarea.scrollTop;
+              syncPreviewToEditor(textarea, previewRef.current);
+            }
+            syncOverlays(textarea, [highlightRef.current, pearlRef.current]);
+          }}
+          onKeyDown={handleEditorKeyDown}
         />
         <PearlOverlay ref={pearlRef} $compact={compact}>
           {renderPearlText(fieldValue)}
@@ -1470,22 +1666,38 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
           disabled={titleDisabled || readOnly}
         />
 
+        {(!readOnly || insertBar) && (
+          <FormatRow>
+            {!readOnly && (
+              <MarkdownToolbar
+                onApply={applyMarkdownPatch}
+                autoPair={autoPair}
+                onAutoPairChange={(enabled) => {
+                  setAutoPair(enabled);
+                  writeAutoPairEnabled(enabled);
+                }}
+              />
+            )}
+            {insertBar}
+          </FormatRow>
+        )}
+
         <EditorBody>
         {editorBody ?? (
           <>
-            {!readOnly && <MarkdownToolbar onApply={applyMarkdownPatch} />}
             <ContentWrapper>
-              {renderField(
-                false,
-                mainRef,
-                mainHighlightRef,
-                mainPearlRef,
-                value,
-                onChange,
-                placeholder,
-                findTarget === "main"
-              )}
-              <PreviewBox>
+              {writePane ??
+                renderField(
+                  false,
+                  mainRef,
+                  mainHighlightRef,
+                  mainPearlRef,
+                  value,
+                  onChange,
+                  placeholder,
+                  findTarget === "main"
+                )}
+              <PreviewBox ref={previewRef}>
                 <ReactMarkdown
                   remarkPlugins={[remarkGfm, remarkBreaks, remarkMath]}
                   rehypePlugins={[
@@ -1501,7 +1713,7 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
                     ),
                   }}
                 >
-                  {preparePreviewMarkdown(stripPearlMarkers(value)) || " "}
+                  {previewMarkdown || " "}
                 </ReactMarkdown>
               </PreviewBox>
             </ContentWrapper>
@@ -1518,15 +1730,16 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
               )}
           </>
         )}
+        </EditorBody>
 
-        {children}
+        {children ? <PinnedDetails>{children}</PinnedDetails> : null}
+
         <ButtonRow>
           {toolbar}
           <Button type="button" onClick={() => setShowEditorSettingsModal(true)}>
             Editor Settings
           </Button>
         </ButtonRow>
-        </EditorBody>
 
         {overlay ? <EditorOverlay>{overlay}</EditorOverlay> : null}
 

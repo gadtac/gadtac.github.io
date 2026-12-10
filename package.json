@@ -4,6 +4,7 @@
   "description": "This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.",
   "main": "index.js",
   "dependencies": {
+    "@mlc-ai/web-llm": "^0.2.89",
     "acorn": "^8.10.0",
     "acorn-jsx": "^5.3.2",
     "ajv": "^6.12.6",
@@ -62,6 +63,7 @@
     "fast-levenshtein": "^2.0.6",
     "fastq": "^1.15.0",
     "faye-websocket": "^0.11.4",
+    "fflate": "^0.8.3",
     "file-entry-cache": "^6.0.1",
     "fill-range": "^7.0.1",
     "find-up": "^5.0.0",
@@ -206,7 +208,6 @@
     "update-browserslist-db": "^1.0.11",
     "uri-js": "^4.4.1",
     "vite": "^6.2.2",
-    "fflate": "^0.8.3",
     "websocket-driver": "^0.7.4",
     "websocket-extensions": "^0.1.4",
     "which": "^2.0.2",

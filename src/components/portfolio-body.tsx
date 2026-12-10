@@ -7,7 +7,7 @@ import rehypeKatex from "rehype-katex";
 import styled from "styled-components";
 import "katex/dist/katex.min.css";
 
-export type PortfolioKind = "notebook" | "list" | "spreadsheet";
+export type PortfolioKind = "notebook" | "list" | "spreadsheet" | "flashcard";
 export type PortfolioItemKind = PortfolioKind | "localProblem";
 
 export type ListItem = {
@@ -16,10 +16,17 @@ export type ListItem = {
   checked: boolean;
 };
 
+export type Flashcard = {
+  id: string;
+  front: string;
+  back: string;
+};
+
 export const PORTFOLIO_COLORS: Record<PortfolioItemKind, string> = {
   notebook: "#1d9bf0",
   spreadsheet: "#2ecc71",
   list: "#e67e22",
+  flashcard: "#ec4899",
   localProblem: "#a855f7",
 };
 
@@ -27,11 +34,12 @@ export const PORTFOLIO_LABELS: Record<PortfolioItemKind, string> = {
   notebook: "Notebook",
   spreadsheet: "Spreadsheet",
   list: "List",
+  flashcard: "Flashcard",
   localProblem: "Local problem",
 };
 
 export function asPortfolioKind(value: unknown): PortfolioKind {
-  return value === "list" || value === "spreadsheet" ? value : "notebook";
+  return value === "list" || value === "spreadsheet" || value === "flashcard" ? value : "notebook";
 }
 
 export function emptyGrid(rows = 8, cols = 8): string[][] {
@@ -44,6 +52,26 @@ export function newListItem(text = ""): ListItem {
     text,
     checked: false,
   };
+}
+
+export function newFlashcard(): Flashcard {
+  return {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    front: "",
+    back: "",
+  };
+}
+
+export function parseFlashcards(value: unknown): Flashcard[] {
+  if (!Array.isArray(value)) return [];
+  return value.map((entry) => {
+    const data = entry as Partial<Flashcard>;
+    return {
+      id: typeof data.id === "string" && data.id ? data.id : newFlashcard().id,
+      front: typeof data.front === "string" ? data.front : "",
+      back: typeof data.back === "string" ? data.back : "",
+    };
+  });
 }
 
 const PageBar = styled.div`
@@ -102,6 +130,7 @@ export function NotebookPageBar({
   onSetPageCount,
   onAdd,
   onDelete,
+  pageLabel,
 }: {
   pageIndex: number;
   pageCount: number;
@@ -112,6 +141,7 @@ export function NotebookPageBar({
   onSetPageCount: (count: number) => void;
   onAdd: () => void;
   onDelete: () => void;
+  pageLabel?: string;
 }) {
   const [nText, setNText] = useState(String(pageIndex + 1));
   const [mText, setMText] = useState(String(pageCount));
@@ -148,9 +178,12 @@ export function NotebookPageBar({
 
   return (
     <PageBar>
-      <PageButton type="button" disabled={pageIndex <= 0} onClick={onPrev}>
+      <PageButton type="button" disabled={Boolean(pageLabel) || pageIndex <= 0} onClick={onPrev}>
         ←
       </PageButton>
+      {pageLabel ? (
+        <PageLabel>{pageLabel}</PageLabel>
+      ) : (
       <PageLabel>
         Page
         <PageNumberInput
@@ -187,16 +220,17 @@ export function NotebookPageBar({
           }}
         />
       </PageLabel>
-      <PageButton type="button" disabled={pageIndex >= pageCount - 1} onClick={onNext}>
+      )}
+      <PageButton type="button" disabled={Boolean(pageLabel) || pageIndex >= pageCount - 1} onClick={onNext}>
         →
       </PageButton>
       {!readOnly && (
-        <PageButton type="button" onClick={onAdd}>
+        <PageButton type="button" disabled={Boolean(pageLabel)} onClick={onAdd}>
           + Page
         </PageButton>
       )}
       {!readOnly && pageCount > 1 && (
-        <PageButton type="button" onClick={onDelete}>
+        <PageButton type="button" disabled={Boolean(pageLabel)} onClick={onDelete}>
           Delete page
         </PageButton>
       )}

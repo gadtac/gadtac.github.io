@@ -1142,6 +1142,7 @@ const ja: PrivacyCopy = {
 const copies: Record<LanguageCode, PrivacyCopy> = {
   en,
   ko,
+  "ko-HJ": ko,
   "zh-CN": zhCN,
   "zh-TW": zhTW,
   ja,

@@ -34,12 +34,14 @@ function titleFromPath(pathname: string, t: (key: TranslationKey) => string) {
   if (path === "/courses") return siteTitle(t("footer.courses"));
   if (path === "/create-problem") return siteTitle(t("footer.createGadtac"));
   if (path === "/notes") return siteTitle(t("footer.notes"));
+  if (path === "/assistant") return siteTitle(t("assistant.title"));
   if (path === "/papers") return siteTitle(t("footer.papers"));
   if (path === "/contests") return siteTitle(t("footer.contests"));
   if (path === "/bonfire") return siteTitle(t("footer.bonfire"));
   if (path === "/gadtac-global") return siteTitle(t("footer.gadtacGlobal"));
   if (path === "/gammas") return siteTitle(t("footer.gammas"));
   if (path === "/profile") return siteTitle(t("footer.profile"));
+  if (path === "/badges" || /^\/badges\/[^/]+$/.test(path)) return siteTitle(t("badges.title"));
   if (path === "/settings") return siteTitle(t("title.settings"));
   if (path === "/admin") return siteTitle(t("title.admin"));
   if (path === "/admin/contests") return siteTitle(t("title.adminContests"));

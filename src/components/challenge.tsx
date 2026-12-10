@@ -25,6 +25,7 @@ import {
   FieldPath,
 } from "firebase/firestore";
 import { db, auth } from "../firebase";
+import { recordUserComment } from "../game/user-progress";
 import styled from "styled-components";
 import SideMenu from "./sidemenu";
 import { parseAttachments, type Attachment } from "../game/attachments";
@@ -1498,6 +1499,7 @@ const Challenge: React.FC<ChallengeProps> = ({
             commentsRef,
             commentData
           );
+        await recordUserComment(user.uid).catch((error) => console.error(error));
 
         setComments(
           (previous) => [

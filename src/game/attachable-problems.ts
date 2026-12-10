@@ -6,13 +6,23 @@ import { normalizeProblemTags } from "./problem-tags";
 import { parseCourseItems } from "./courses";
 
 export type AttachableProblem = {
-  kind: "gadtac" | "local" | "course" | "set";
+  kind: "gadtac" | "local" | "course" | "set" | "project" | "quote";
   id: string;
   number?: number;
   title: string;
   difficulty: string;
   tags: string[];
   meta?: string;
+  ownerUID?: string;
+  href?: string;
+  quote?: string;
+  accent?: string;
+  shared?: boolean;
+  solved?: boolean;
+  linkAccess?: boolean;
+  owned?: boolean;
+  canEdit?: boolean;
+  projectCollection?: "notebooks" | "localProblems";
 };
 
 export type AttachTab = "solved" | "search" | "solvedLocal" | "myLocal" | "courses" | "sets";
@@ -59,16 +69,20 @@ function timestampValue(data: Record<string, unknown>) {
 }
 
 export function problemChatLink(problem: AttachableProblem) {
+  if (problem.href) return problem.href;
   if (problem.kind === "gadtac") return `/problems/${problem.number}`;
   if (problem.kind === "local") return `/view-local-problem/${encodeURIComponent(problem.id)}`;
   if (problem.kind === "course") return `/courses/${encodeURIComponent(problem.id)}`;
+  if (problem.kind === "project") return `/notes/${encodeURIComponent(problem.id)}`;
+  if (problem.kind === "quote") return "";
   return `/problem-sets?open=${encodeURIComponent(problem.id)}`;
 }
 
 export function appendProblemLink(current: string, problem: AttachableProblem) {
-  const link = problemChatLink(problem);
+  const piece = problem.quote?.trim() || problemChatLink(problem);
+  if (!piece) return current;
   const trimmed = current.replace(/\s+$/, "");
-  return trimmed ? `${trimmed}\n${link}` : link;
+  return trimmed ? `${trimmed}\n${piece}` : piece;
 }
 
 export function matchesAttachQuery(problem: AttachableProblem, rawQuery: string) {
@@ -82,6 +96,7 @@ export function matchesAttachQuery(problem: AttachableProblem, rawQuery: string)
     problem.title,
     problem.difficulty,
     problem.kind,
+    problem.meta ?? "",
     problem.id,
     problem.number != null ? String(problem.number) : "",
     ...problem.tags,
@@ -168,6 +183,7 @@ export async function loadAttachableCourses(uid: string): Promise<AttachableProb
           difficulty: "",
           tags: [],
           meta: `${notes} notes · ${problems} problems`,
+          ownerUID,
         },
       ];
     })
@@ -204,6 +220,7 @@ export async function loadAttachableSets(uid: string): Promise<AttachableProblem
           difficulty: "",
           tags: [],
           meta: `${count} problems`,
+          ownerUID,
         },
       ];
     })

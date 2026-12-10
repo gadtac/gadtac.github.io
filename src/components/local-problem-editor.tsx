@@ -22,6 +22,7 @@ import {
   getOrCreateEditToken,
   hasEditAccess,
 } from "../game/edit-share";
+import { rememberSharedProject } from "../game/shared-projects";
 import { normalizeProblemTags } from "../game/problem-tags";
 import {
   DEFAULT_LATEX_CONSTANTS,
@@ -447,6 +448,27 @@ export function useLocalProblemEditor({
       setLatexVariables(loadedLatexVariables);
       setLatexConstants(loadedLatexConstants);
       setCurrentProjectId(id);
+      const readers = Array.isArray(data.readers)
+        ? data.readers.filter((uid): uid is string => typeof uid === "string")
+        : [];
+      const ownerId = typeof data.ownerId === "string" ? data.ownerId : "";
+      if (
+        user &&
+        !isOwner &&
+        ownerId &&
+        (canWrite || data.linkAccess === true || readers.includes(user.uid))
+      ) {
+        void rememberSharedProject(user.uid, {
+          id,
+          collection: "localProblems",
+          kind: "localProblem",
+          title: loadedTitle || id,
+          ownerId,
+          linkAccess: data.linkAccess === true,
+          access: canWrite ? "edit" : "view",
+          shared: true,
+        });
+      }
     } catch (loadError) {
       if (generation === loadGenerationRef.current) {
         const message = loadError instanceof Error ? loadError.message : JSON.stringify(loadError);

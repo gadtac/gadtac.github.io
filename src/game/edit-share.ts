@@ -9,6 +9,7 @@ import {
   setDoc,
 } from "firebase/firestore";
 import { db } from "../firebase";
+import { getUserDocument } from "../user-document";
 
 export type ShareCollection = "notebooks" | "localProblems";
 
@@ -37,10 +38,23 @@ export async function claimEditAccess(
   if (!tokenSnap.exists()) {
     throw new Error("This edit link is not valid.");
   }
-  await setDoc(doc(db, kind, id, "editors", uid), {
-    token,
-    joinedAt: new Date().toISOString(),
-  });
+  let nickname = "";
+  try {
+    const userDoc = await getUserDocument(uid);
+    const value = userDoc?.data()?.nickname;
+    if (typeof value === "string") nickname = value.trim();
+  } catch {
+    nickname = "";
+  }
+  await setDoc(
+    doc(db, kind, id, "editors", uid),
+    {
+      token,
+      joinedAt: new Date().toISOString(),
+      ...(nickname ? { nickname } : {}),
+    },
+    { merge: true }
+  );
 }
 
 export async function hasEditAccess(kind: ShareCollection, id: string, uid: string) {

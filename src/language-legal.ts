@@ -9,6 +9,7 @@ export function usesKoreanLegalNotice(language: LanguageCode): boolean {
   );
   return (
     language === "ko" ||
+    language === "ko-HJ" ||
     hasKoreanBrowserLanguage ||
     Intl.DateTimeFormat().resolvedOptions().timeZone === "Asia/Seoul"
   );

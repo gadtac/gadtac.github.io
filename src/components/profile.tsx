@@ -1,4 +1,4 @@
-import { useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import styled, { keyframes } from "styled-components";
 import { useEffect, useMemo, useState } from "react";
 import { auth, db } from "../firebase";
@@ -48,6 +48,7 @@ interface UserData {
   solvedProblems?: number[];
   streak?: number;
   badges?: string[];
+  commentCount?: number;
   createdProblemCount?: number;
   contributionCount?: number;
   showEmail?: boolean;
@@ -511,6 +512,24 @@ const BadgeHint = styled.div`
   line-height: 1.4;
 `;
 
+const BadgeHeader = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+`;
+
+const BadgeLink = styled(Link)`
+  color: #9dc5e8;
+  font-weight: 700;
+  text-decoration: none;
+
+  &:hover {
+    text-decoration: underline;
+  }
+`;
+
 const SolvedSectionTitle = styled.h2`
   color: #e0f1ff;
   margin: 0;
@@ -827,7 +846,10 @@ const Profile = () => {
             : storedRatingStatusField(rawData as Record<string, unknown>) ||
               statusForRating(displayRating);
         const streak = typeof loaded.streak === "number" ? loaded.streak : 0;
-        const nextBadges = progress?.badges || earnedBadgeIds(solved.length, streak);
+        const commentCount =
+          typeof loaded.commentCount === "number" ? loaded.commentCount : 0;
+        const nextBadges =
+          progress?.badges || earnedBadgeIds(solved.length, streak, commentCount);
 
         if (cancelled) return;
         setRatingBreakdown(null);
@@ -1456,15 +1478,30 @@ const Profile = () => {
         )}
 
         <BottomPanel>
-          <SolvedSectionTitle>Badges</SolvedSectionTitle>
-          <BadgeGrid>
-            {BADGE_CATALOG.map((badge) => (
-              <BadgeCard key={badge.id} $earned={badgeIds.includes(badge.id)}>
-                <BadgeName>{badge.name}</BadgeName>
-                <BadgeHint>{badge.description}</BadgeHint>
-              </BadgeCard>
-            ))}
-          </BadgeGrid>
+          <BadgeHeader>
+            <SolvedSectionTitle>Badges</SolvedSectionTitle>
+            <BadgeLink
+              to={
+                !isOwnProfile && (userData?.id || viewingUid)
+                  ? `/badges/${encodeURIComponent(userData?.id || viewingUid)}`
+                  : "/badges"
+              }
+            >
+              {t("badges.seeAll")}
+            </BadgeLink>
+          </BadgeHeader>
+          {badgeIds.length === 0 ? (
+            <div style={{ color: "#cbd5e1" }}>{t("badges.noneYet")}</div>
+          ) : (
+            <BadgeGrid>
+              {BADGE_CATALOG.filter((badge) => badgeIds.includes(badge.id)).map((badge) => (
+                <BadgeCard key={badge.id} $earned>
+                  <BadgeName>{badge.name}</BadgeName>
+                  <BadgeHint>{badge.description}</BadgeHint>
+                </BadgeCard>
+              ))}
+            </BadgeGrid>
+          )}
         </BottomPanel>
 
         <BottomPanel>
