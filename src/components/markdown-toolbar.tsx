@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { ButtonUsageDialog } from "./gadtac-markdown";
 import { createPortal } from "react-dom";
 import styled from "styled-components";
 import { normalizeTexDelimiters } from "../game/latex-markdown";
@@ -281,6 +282,29 @@ const MdButton = styled.button<{ $active?: boolean }>`
   }
 `;
 
+const ToolSlot = styled.span`
+  position: relative;
+  display: inline-flex;
+`;
+
+const ToolHelp = styled.button`
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  z-index: 1;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 1px solid #fff;
+  border-radius: 999px;
+  background: #0f172a;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 12px;
+  cursor: pointer;
+`;
+
 const Gap = styled.span`
   width: 1px;
   height: 18px;
@@ -352,6 +376,7 @@ export default function MarkdownToolbar({
   onApply,
 }: MarkdownToolbarProps) {
   const { t } = useLanguage();
+  const [buttonHelp, setButtonHelp] = useState(false);
   const [tableOpen, setTableOpen] = useState(false);
   const [hover, setHover] = useState({ rows: 2, cols: 2 });
   const [panelPos, setPanelPos] = useState({ top: 0, left: 0, bridgeTop: 0, bridgeLeft: 0, bridgeWidth: 0 });
@@ -508,28 +533,40 @@ export default function MarkdownToolbar({
               </MdButton>
             ) : null}
             {action.id === "code" ? (
-              <MdButton
-                type="button"
-                disabled={disabled}
-                title={t("widget.actionButton")}
-                aria-label={t("widget.actionButton")}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => onApply(buttonPatch)}
-              >
-                <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
-                  <rect
-                    x="3"
-                    y="7"
-                    width="18"
-                    height="10"
-                    rx="3"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                  />
-                  <path d="M8 12h8" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-                </svg>
-              </MdButton>
+              <ToolSlot>
+                <MdButton
+                  type="button"
+                  disabled={disabled}
+                  title={t("widget.actionButton")}
+                  aria-label={t("widget.actionButton")}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => onApply(buttonPatch)}
+                >
+                  <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+                    <rect
+                      x="3"
+                      y="7"
+                      width="18"
+                      height="10"
+                      rx="3"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                    />
+                    <path d="M8 12h8" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+                  </svg>
+                </MdButton>
+                <ToolHelp
+                  type="button"
+                  disabled={disabled}
+                  aria-label={t("widget.buttonHelpTitle")}
+                  title={t("widget.buttonHelpTitle")}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => setButtonHelp(true)}
+                >
+                  ?
+                </ToolHelp>
+              </ToolSlot>
             ) : null}
           </span>
         );
@@ -548,6 +585,7 @@ export default function MarkdownToolbar({
       </MdButton>
       <EquationBlockButton disabled={disabled} onApply={onApply} />
       <EditorShortcutsButton disabled={disabled} onApply={onApply} />
+      {buttonHelp ? <ButtonUsageDialog onClose={() => setButtonHelp(false)} /> : null}
     </Bar>
   );
 }

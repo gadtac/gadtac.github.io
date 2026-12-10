@@ -26,7 +26,7 @@ const ActionButton = styled.a`
     font: inherit;
     font-weight: 700;
     line-height: 1.2;
-    margin: 0;
+    margin: 0.15rem 0.3rem 0.15rem 0;
     text-decoration: none;
     cursor: pointer;
   }
@@ -113,31 +113,6 @@ const MessageScroll = styled.div`
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
-`;
-
-const ButtonShell = styled.span`
-  position: relative;
-  display: inline-flex;
-  vertical-align: middle;
-  margin: 0.45rem 0.45rem 0.15rem 0;
-`;
-
-const HelpMark = styled.button`
-  position: absolute;
-  top: -7px;
-  right: -7px;
-  z-index: 1;
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  border: 1px solid #fff;
-  border-radius: 999px;
-  background: #0f172a;
-  color: #fff;
-  font-size: 11px;
-  font-weight: 800;
-  line-height: 14px;
-  cursor: pointer;
 `;
 
 function fenceMarker(line: string) {
@@ -418,60 +393,34 @@ function RichText({ text }: { text: string }) {
   );
 }
 
-function ButtonChrome({ children }: { children: ReactNode }) {
+export function ButtonUsageDialog({ onClose }: { onClose: () => void }) {
   const { t } = useLanguage();
-  const [help, setHelp] = useState(false);
-
   useEffect(() => {
-    if (!help) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setHelp(false);
+      if (event.key === "Escape") onClose();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [help]);
-
-  return (
-    <ButtonShell>
-      {children}
-      <HelpMark
-        type="button"
+  }, [onClose]);
+  return createPortal(
+    <MessageBackdrop onMouseDown={onClose}>
+      <MessagePanel
+        role="dialog"
+        aria-modal="true"
         aria-label={t("widget.buttonHelpTitle")}
-        onMouseDown={(event) => {
-          event.preventDefault();
-          event.stopPropagation();
-        }}
-        onClick={(event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          setHelp(true);
-        }}
+        onMouseDown={(event) => event.stopPropagation()}
       >
-        ?
-      </HelpMark>
-      {help
-        ? createPortal(
-            <MessageBackdrop onMouseDown={() => setHelp(false)}>
-              <MessagePanel
-                role="dialog"
-                aria-modal="true"
-                aria-label={t("widget.buttonHelpTitle")}
-                onMouseDown={(event) => event.stopPropagation()}
-              >
-                <MessageBar>
-                  <MessageClose type="button" onClick={() => setHelp(false)}>
-                    {t("widget.close")}
-                  </MessageClose>
-                </MessageBar>
-                <MessageScroll>
-                  <RichText text={t("widget.buttonHelp")} />
-                </MessageScroll>
-              </MessagePanel>
-            </MessageBackdrop>,
-            document.body,
-          )
-        : null}
-    </ButtonShell>
+        <MessageBar>
+          <MessageClose type="button" onClick={onClose}>
+            {t("widget.close")}
+          </MessageClose>
+        </MessageBar>
+        <MessageScroll>
+          <RichText text={t("widget.buttonHelp")} />
+        </MessageScroll>
+      </MessagePanel>
+    </MessageBackdrop>,
+    document.body,
   );
 }
 
@@ -526,7 +475,7 @@ function MarkdownButton({
 
   if (message.trim()) {
     return (
-      <ButtonChrome>
+      <>
         <ActionButton
           as="button"
           type="button"
@@ -537,39 +486,33 @@ function MarkdownButton({
           {children}
         </ActionButton>
         {popup}
-      </ButtonChrome>
+      </>
     );
   }
   if (!href) {
     return (
-      <ButtonChrome>
-        <ActionButton as="span" style={style} title={title || undefined}>
-          {children}
-        </ActionButton>
-      </ButtonChrome>
+      <ActionButton as="span" style={style} title={title || undefined}>
+        {children}
+      </ActionButton>
     );
   }
   if (href.startsWith("/")) {
     return (
-      <ButtonChrome>
-        <ActionButton as={Link} to={href} style={style} title={title || undefined}>
-          {children}
-        </ActionButton>
-      </ButtonChrome>
+      <ActionButton as={Link} to={href} style={style} title={title || undefined}>
+        {children}
+      </ActionButton>
     );
   }
   return (
-    <ButtonChrome>
-      <ActionButton
-        href={href}
-        style={style}
-        title={title || undefined}
-        target={/^https?:/i.test(href) ? "_blank" : undefined}
-        rel={/^https?:/i.test(href) ? "noreferrer" : undefined}
-      >
-        {children}
-      </ActionButton>
-    </ButtonChrome>
+    <ActionButton
+      href={href}
+      style={style}
+      title={title || undefined}
+      target={/^https?:/i.test(href) ? "_blank" : undefined}
+      rel={/^https?:/i.test(href) ? "noreferrer" : undefined}
+    >
+      {children}
+    </ActionButton>
   );
 }
 
