@@ -21,6 +21,9 @@ export type Course = {
   isPublic: boolean;
   sharedWith?: string[];
   linkAccess?: boolean;
+  editLinkAccess?: boolean;
+  blockedViewers?: string[];
+  blockedEditors?: string[];
 };
 
 export function courseItemKey(item: Pick<CourseItem, "type" | "id">) {

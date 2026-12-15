@@ -6,6 +6,9 @@ import { collection, getDocs, query, where } from "firebase/firestore";
 import SideMenu from "./sidemenu";
 import { DIFFICULTY_COLORS, displayDifficulty } from "../game/difficulty";
 import { normalizeProblemTags } from "../game/problem-tags";
+import { subtaskListOf } from "../game/answer-kind";
+import { ResultPager } from "./result-pager";
+import { SubtaskBadge } from "./problem-board";
 import { useLanguage } from "../language";
 // Define an interface for Problem
 interface Problem {
@@ -18,6 +21,7 @@ interface Problem {
   submissions: number;
   difficulty: string;
   tags: string[];
+  hasSubtasks: boolean;
 }
 
 const difficultyColors = DIFFICULTY_COLORS;
@@ -427,6 +431,8 @@ export default function Playground() {
   const [selectedDifficulties, setSelectedDifficulties] = useState<string[]>([]);
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [filterPopupOpen, setFilterPopupOpen] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
   const user = auth.currentUser;
    const [coinCount, setCoinCount] = useState<number | null>(null);
     useEffect(() => {
@@ -489,6 +495,7 @@ export default function Playground() {
           submissions: data.submissions || 0,
           difficulty: displayDifficulty(data),
           tags: normalizeProblemTags(data.tags),
+          hasSubtasks: subtaskListOf(data.subtasks).length > 0,
         });
       });
       challengeSnapshot.forEach((doc) => {
@@ -505,6 +512,7 @@ export default function Playground() {
           submissions: typeof data.submissions === "number" ? data.submissions : 0,
           difficulty: typeof data.difficulty === "string" ? data.difficulty : "0",
           tags: [],
+          hasSubtasks: false,
         });
       });
       list.sort((a, b) => a.number - b.number || Number(a.isChallenge) - Number(b.isChallenge));
@@ -535,6 +543,10 @@ export default function Playground() {
     left.localeCompare(right)
   );
   const normalizedTagFilterSearch = tagFilterSearch.trim().toLowerCase();
+  const subtaskQuery =
+    normalizedTagFilterSearch === "#subtask" ||
+    normalizedTagFilterSearch === "subtask" ||
+    normalizedTagFilterSearch === "#";
   const matchingTags = normalizedTagFilterSearch
     ? availableTags.filter(
         (tag) =>
@@ -542,20 +554,21 @@ export default function Playground() {
           !selectedTags.includes(tag.toLowerCase())
       )
     : [];
-  const selectedTagLabels = selectedTags
-    .map((tagKey) => availableTagsByKey.get(tagKey) || tagKey)
-    .sort((left, right) => left.localeCompare(right));
   const activeFilterCount = selectedDifficulties.length + selectedTags.length;
   const filteredProblems = problems.filter((problem) => {
     const matchesName =
       !normalizedNameSearch || problem.name.toLowerCase().includes(normalizedNameSearch);
     const matchesDifficulty =
       selectedDifficulties.length === 0 || selectedDifficulties.includes(problem.difficulty);
+    const realTags = selectedTags.filter((tag) => tag !== "#subtask");
     const matchesTag =
-      selectedTags.length === 0 ||
-      problem.tags.some((tag) => selectedTags.includes(tag.toLowerCase()));
+      (realTags.length === 0 || problem.tags.some((tag) => realTags.includes(tag.toLowerCase()))) &&
+      (!selectedTags.includes("#subtask") || problem.hasSubtasks);
     return matchesName && matchesDifficulty && matchesTag;
   });
+  const pageCount = Math.max(1, Math.ceil(filteredProblems.length / pageSize));
+  const safePage = Math.min(page, pageCount);
+  const visibleProblems = filteredProblems.slice((safePage - 1) * pageSize, safePage * pageSize);
 
   const toggleDifficulty = (difficulty: string) => {
     setSelectedDifficulties((current) =>
@@ -678,6 +691,11 @@ export default function Playground() {
                   onChange={(event) => setTagFilterSearch(event.target.value)}
                   onKeyDown={(event) => {
                     if (event.key === "Enter") {
+                      if (subtaskQuery) {
+                        event.preventDefault();
+                        addTagFilter("#subtask");
+                        return;
+                      }
                       const exactMatch = availableTags.find(
                         (tag) => tag.toLowerCase() === normalizedTagFilterSearch
                       );
@@ -690,6 +708,12 @@ export default function Playground() {
                 />
                 {normalizedTagFilterSearch && (
                   <TagFilterSuggestions role="group" aria-label={t("playground.matchingTags")}>
+                    {subtaskQuery && !selectedTags.includes("#subtask") ? (
+                      <TagSuggestionButton type="button" onClick={() => addTagFilter("#subtask")}>
+                        <span>#subtask</span>
+                        <span>{t("problems.subtaskSearch")}</span>
+                      </TagSuggestionButton>
+                    ) : null}
                     {matchingTags.length > 0 ? (
                       matchingTags.slice(0, 8).map((tag) => (
                         <TagSuggestionButton
@@ -701,21 +725,21 @@ export default function Playground() {
                           <span>{t("playground.add")}</span>
                         </TagSuggestionButton>
                       ))
-                    ) : (
+                    ) : subtaskQuery ? null : (
                       <span>{t("playground.noTags")}</span>
                     )}
                   </TagFilterSuggestions>
                 )}
-                {selectedTagLabels.length > 0 && (
+                {selectedTags.length > 0 && (
                   <TagFilterChoices role="group" aria-label={t("playground.addedTagFilters")}>
-                    {selectedTagLabels.map((tag) => (
+                    {selectedTags.map((tag) => (
                       <TagFilterChip
-                        key={tag.toLowerCase()}
+                        key={tag}
                         type="button"
-                        aria-label={t("playground.removeTagFilter", { tag })}
+                        aria-label={t("playground.removeTagFilter", { tag: tag === "#subtask" ? t("problems.subtaskSearch") : tag })}
                         onClick={() => removeTagFilter(tag)}
                       >
-                        {tag} ×
+                        {tag === "#subtask" ? t("problems.subtaskSearch") : tag} ×
                       </TagFilterChip>
                     ))}
                   </TagFilterChoices>
@@ -750,7 +774,7 @@ export default function Playground() {
             <tr>
               <Td colSpan={5}>{t("playground.noMatches")}</Td>
             </tr>
-          ) : filteredProblems.map((problem) => (
+          ) : visibleProblems.map((problem) => (
             <tr key={problem.id}>
               <Td
                 $color={difficultyColors[problem.difficulty]}
@@ -767,6 +791,7 @@ export default function Playground() {
                     </span>
                   )}
                   {problem.name}
+                  {problem.hasSubtasks ? <SubtaskBadge>{t("problems.subtask")}</SubtaskBadge> : null}
                   {problem.tags.length > 0 && (
                     <ProblemTagList aria-label={t("playground.tags")}>
                       {problem.tags.map((tag, index) => (
@@ -785,6 +810,18 @@ export default function Playground() {
           ))}
         </tbody>
       </ProblemTable>
+      {filteredProblems.length > 0 ? (
+        <ResultPager
+          page={safePage}
+          pageCount={pageCount}
+          pageSize={pageSize}
+          onPage={setPage}
+          onPageSize={(size) => {
+            setPageSize(size);
+            setPage(1);
+          }}
+        />
+      ) : null}
       <CreateBar>
         <CreateButton type="button" onClick={() => navigate("/create-problem")}>
           {t("playground.createProblem")}

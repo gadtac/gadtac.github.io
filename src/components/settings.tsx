@@ -1,4 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { AestheticsEditor } from "./aesthetics-editor";
+import { AestheticsAdvanced } from "./aesthetics-advanced";
+import { BrowserArchivePanel } from "./browser-archive-panel";
+import { packBags } from "../game/pack-bags";
 import styled from "styled-components";
 import { EmailAuthProvider, reauthenticateWithCredential, updatePassword } from "firebase/auth";
 import { collection, getDocs, query, updateDoc, where } from "firebase/firestore";
@@ -74,7 +78,7 @@ const FontSelect = styled.select`
 
 const Help = styled.p`
   margin: 0;
-  color: #9aa4af;
+  color: var(--gadtac-muted, #9aa4af);
   font-size: 13px;
   line-height: 1.45;
 `;
@@ -123,6 +127,72 @@ const Button = styled.button<{ $danger?: boolean }>`
   }
 `;
 
+const PackWrap = styled.div`
+  position: relative;
+  width: fit-content;
+`;
+
+const PackButton = styled.button`
+  position: relative;
+  border: 0;
+  border-radius: 14px;
+  padding: 10px 22px 10px 14px;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  color: #0b2418;
+  background: linear-gradient(180deg, #d4b45a 0%, #b8943c 100%);
+
+  &:disabled {
+    opacity: 0.55;
+    cursor: wait;
+  }
+`;
+
+const PackHelp = styled.button`
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid #6f879c;
+  background: #0f161d;
+  color: #e8eef6;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+  cursor: pointer;
+`;
+
+const PackNote = styled.p`
+  position: absolute;
+  z-index: 4;
+  left: 0;
+  bottom: calc(100% + 10px);
+  width: min(280px, 72vw);
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid #3a4654;
+  background: #161b22;
+  color: var(--gadtac-muted, #9aa4af);
+  font-size: 13px;
+  line-height: 1.45;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+`;
+
+const Slide = styled.div<{ $open: boolean }>`
+  display: grid;
+  grid-template-rows: ${(props) => (props.$open ? "1fr" : "0fr")};
+  transition: grid-template-rows 320ms ease;
+`;
+
+const SlideInner = styled.div`
+  overflow: hidden;
+  min-height: 0;
+`;
+
 const NICKNAME_PATTERN = /^[a-zA-Z_]{4,15}$/;
 
 export default function Settings() {
@@ -141,6 +211,10 @@ export default function Settings() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [showDelete, setShowDelete] = useState(false);
+  const [aestheticsOpen, setAestheticsOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [packHelp, setPackHelp] = useState(false);
+  const [packing, setPacking] = useState(false);
   const canChangePassword = usesPasswordProvider(user);
 
   useEffect(() => {
@@ -288,7 +362,6 @@ export default function Settings() {
             <AffiliationFields
               schools={schools}
               workplaces={workplaces}
-              stacked
               onSchoolsChange={(next) => {
                 setSchools(next);
                 savePatch({ schools: next }).catch((saveError) => console.error(saveError));
@@ -349,10 +422,56 @@ export default function Settings() {
           </Card>
 
           <Card>
+            <Heading>{t("settings.archive")}</Heading>
+            <Help>{t("settings.archiveHelp")}</Help>
+            <BrowserArchivePanel />
+          </Card>
+
+          <Card>
+            <Heading>{t("settings.aesthetics")}</Heading>
+            <Help>{t("settings.aestheticsHelp")}</Help>
+            <Row>
+              <Button type="button" onClick={() => setAestheticsOpen((open) => !open)}>
+                {t("settings.editAesthetics")}
+              </Button>
+              <Button type="button" onClick={() => setAdvancedOpen(true)}>
+                {t("settings.advanced")}
+              </Button>
+            </Row>
+            <Slide $open={aestheticsOpen}>
+              <SlideInner>
+                <AestheticsEditor />
+              </SlideInner>
+            </Slide>
+            {advancedOpen ? <AestheticsAdvanced onClose={() => setAdvancedOpen(false)} /> : null}
+          </Card>
+
+          <Card>
             <Heading>{t("settings.withdraw")}</Heading>
-            <Button type="button" $danger onClick={() => setShowDelete(true)}>
-              {t("account.delete")}
-            </Button>
+            <Row>
+              <PackWrap>
+                <PackButton type="button" disabled={packing} onClick={() => {
+                  if (!user?.uid) return;
+                  setPacking(true);
+                  void packBags(user.uid)
+                    .catch((packError) => console.error(packError))
+                    .finally(() => setPacking(false));
+                }}>
+                  {t("settings.pack")}
+                </PackButton>
+                <PackHelp
+                  type="button"
+                  aria-label={t("settings.packHelp")}
+                  onClick={() => setPackHelp((open) => !open)}
+                >
+                  ?
+                </PackHelp>
+                {packHelp ? <PackNote>{t("settings.packHelp")}</PackNote> : null}
+              </PackWrap>
+              <Button type="button" $danger onClick={() => setShowDelete(true)}>
+                {t("account.delete")}
+              </Button>
+            </Row>
           </Card>
 
           {error ? <ErrorText>{error}</ErrorText> : null}

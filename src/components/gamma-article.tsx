@@ -33,6 +33,8 @@ import { ChatMessageBody } from "./chat-message-body";
 import AttachProblemWidget from "./attach-problem-widget";
 import { appendProblemLink } from "../game/attachable-problems";
 import { articleFromData, type ForumArticle } from "../game/gamma-articles";
+import { useLanguage } from "../language";
+import { LARGE_PUBLIC_ROOM, rejectEditLink, rejectEditLinkPaste } from "../game/edit-link-guard";
 import { usePageTitle } from "../page-title";
 
 type VoteDir = "up" | "down" | null;
@@ -167,6 +169,7 @@ const CommentsHead = styled.h2`
 `;
 
 export default function GammaArticle() {
+  const { t } = useLanguage();
   const { gammaId, forumId, postId } = useParams<{
     gammaId: string;
     forumId: string;
@@ -291,6 +294,9 @@ export default function GammaArticle() {
     }
     if (!commentText.trim()) return;
     if (banned) return;
+    if (Object.keys(people).length >= LARGE_PUBLIC_ROOM && rejectEditLink(commentText, t("board.publicEditWarning"))) {
+      return;
+    }
     const postRef = doc(db, "gammas", gammaId, "forums", forumId, "posts", postId);
     try {
       const profile = await getUserDocument(current.uid);
@@ -413,6 +419,10 @@ export default function GammaArticle() {
           <Form onSubmit={addComment}>
             <TextArea
               value={commentText}
+              onPaste={(event) => {
+                if (Object.keys(people).length < LARGE_PUBLIC_ROOM) return;
+                rejectEditLinkPaste(event, t("board.publicEditWarning"));
+              }}
               onChange={(event) => setCommentText(event.target.value)}
               placeholder="Write a comment"
             />

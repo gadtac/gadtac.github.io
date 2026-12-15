@@ -31,6 +31,7 @@ import { markDocumentsRead, parseReadBy, readerCount } from "../game/read-receip
 import { MessageReadCount, ReadReceiptPrompt, useReadReceiptPreference } from "./read-receipt-prompt";
 import { useLanguage } from "../language";
 import { saveUtterance } from "../game/saved-utterances";
+import { LARGE_PUBLIC_ROOM, rejectEditLink, rejectEditLinkPaste } from "../game/edit-link-guard";
 
 type Post = {
   id: string;
@@ -363,6 +364,9 @@ export default function GammaChat() {
     }
     if (!draft.trim()) return;
     if (isBanned(people, user.uid)) return;
+    if (Object.keys(people).length >= LARGE_PUBLIC_ROOM && rejectEditLink(draft, t("board.publicEditWarning"))) {
+      return;
+    }
     const profile = await getUserDocument(user.uid);
     await joinGamma(gammaId, user.uid, profile?.data()?.nickname || "user").catch(() => undefined);
     await addDoc(collection(db, "gammas", gammaId, "chats", chatId, "posts"), {
@@ -399,6 +403,9 @@ export default function GammaChat() {
     event.preventDefault();
     if (!user || !gammaId || !chatId || !commentText.trim()) return;
     if (isBanned(people, user.uid)) return;
+    if (Object.keys(people).length >= LARGE_PUBLIC_ROOM && rejectEditLink(commentText, t("board.publicEditWarning"))) {
+      return;
+    }
     const profile = await getUserDocument(user.uid);
     await joinGamma(gammaId, user.uid, profile?.data()?.nickname || "user").catch(() => undefined);
     await addDoc(
@@ -529,6 +536,10 @@ export default function GammaChat() {
                       <ReplyForm onSubmit={(event) => addComment(event, post.id)}>
                         <TextArea
                           value={commentText}
+                          onPaste={(event) => {
+                            if (Object.keys(people).length < LARGE_PUBLIC_ROOM) return;
+                            rejectEditLinkPaste(event, t("board.publicEditWarning"));
+                          }}
                           onChange={(event) => setCommentText(event.target.value)}
                           placeholder={t("gammaChat.replyPlaceholder")}
                           style={{ minHeight: 58 }}
@@ -555,6 +566,10 @@ export default function GammaChat() {
             />
             <TextArea
               value={draft}
+              onPaste={(event) => {
+                if (Object.keys(people).length < LARGE_PUBLIC_ROOM) return;
+                rejectEditLinkPaste(event, t("board.publicEditWarning"));
+              }}
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={(event) => {
                 if (

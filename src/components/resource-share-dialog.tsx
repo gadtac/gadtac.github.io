@@ -17,6 +17,7 @@ import {
   copyText,
   getOrCreateEditToken,
   grantEditorAccess,
+  listEditors,
   revokeEditorAccess,
   type SharedEditor,
 } from "../game/edit-share";
@@ -276,7 +277,13 @@ export default function ResourceShareDialog({
   const [blockedPeople, setBlockedPeople] = useState<SharedPerson[]>([]);
   const permissionTabs = editors !== undefined;
   const editing = permissionTabs && permissionTab === "editors";
-  const shareKind = collectionName === "notebooks" || collectionName === "localProblems" ? collectionName : null;
+  const shareKind =
+    collectionName === "notebooks" ||
+    collectionName === "localProblems" ||
+    collectionName === "courses" ||
+    collectionName === "problemSets"
+      ? collectionName
+      : null;
   const linkOpen = editing ? editLinkAccess : linkAccess;
   const sharedWithKey = sharedWith.join("|");
   const describeError = (value: unknown) => {
@@ -315,6 +322,36 @@ export default function ResourceShareDialog({
       active = false;
     };
   }, [collectionName, resourceId, t]);
+
+  useEffect(() => {
+    if (!shareKind || editors === undefined) return;
+    let active = true;
+    void listEditors(shareKind, resourceId)
+      .then(async (listed) => {
+        const labeled = await Promise.all(
+          listed.map(async (entry) => {
+            if (entry.nickname.trim()) return entry;
+            try {
+              const snapshot = await getUserDocument(entry.uid);
+              const value = snapshot?.data()?.nickname;
+              if (typeof value === "string" && value.trim()) {
+                return { uid: entry.uid, nickname: value.trim() };
+              }
+            } catch {
+              // Keep the uid as the label.
+            }
+            return { uid: entry.uid, nickname: entry.uid };
+          })
+        );
+        if (active) onEditorsChange?.(labeled);
+      })
+      .catch((loadError) => {
+        console.error("Could not load editors:", loadError);
+      });
+    return () => {
+      active = false;
+    };
+  }, [shareKind, resourceId]);
 
   useEffect(() => {
     let active = true;
@@ -671,7 +708,8 @@ export default function ResourceShareDialog({
     try {
       if (editing && shareKind) {
         const token = await getOrCreateEditToken(shareKind, resourceId);
-        await copyText(`${window.location.origin}${resourcePath}?edit=${token}`);
+        const joiner = resourcePath.includes("?") ? "&" : "?";
+        await copyText(`${window.location.origin}${resourcePath}${joiner}edit=${token}`);
         setMessage(t("notes.copiedEditLink"));
         return;
       }
@@ -834,7 +872,7 @@ export default function ResourceShareDialog({
             {t("resourceShare.copyLink")}
           </SecondaryButton>
         )}
-        {editing ? (
+        {editing && onEditorsCanManageNoticePasswordChange ? (
           <SecondaryButton
             type="button"
             disabled={working}

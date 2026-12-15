@@ -14,6 +14,7 @@ import remarkBreaks from "remark-breaks";
 import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 import { auth, db } from "../firebase";
+import { claimEditAccess } from "../game/edit-share";
 import { useLanguage } from "../language";
 import { usePageTitle } from "../page-title";
 import { stripPearlMarkers } from "./editor-settings-modal";
@@ -231,6 +232,14 @@ export default function CoursePage() {
   const [loadingItem, setLoadingItem] = useState(false);
 
   usePageTitle(course?.name, t("courses.title"));
+
+  useEffect(() => {
+    const token = searchParams.get("edit");
+    if (!courseId || !token || !user) return;
+    void claimEditAccess("courses", courseId, user.uid, token).catch((claimError) => {
+      console.error(claimError);
+    });
+  }, [courseId, searchParams, user]);
 
   useEffect(() => {
     let active = true;

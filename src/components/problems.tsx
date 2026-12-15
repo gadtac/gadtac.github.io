@@ -18,8 +18,11 @@ import { AttachmentList } from './attachments';
 import {
   DEFAULT_LATEX_CONSTANTS,
   LATEX_TOLERANCE,
-  judgeLatexAnswer,
+  judgeSymbolicAnswer,
+  symbolicKind,
 } from '../game/latex-answer';
+import { exceedsAnswerLimit, isTextAnswer, subtaskListOf } from '../game/answer-kind';
+import { ProblemBoardLink, SubtaskBadge } from './problem-board';
 import {
   DIFFICULTY_COLORS,
   DIFFICULTY_VOTES,
@@ -54,10 +57,12 @@ type ProblemData = {
   difficulty?: string;  // Add this line
   solvers?: number;
   submissions?: number;
-  answerType?: 'str' | 'dig3' | 'dig5' | 'dig7' | 'latex';
+  answerType?: 'str' | 'dig3' | 'dig5' | 'dig7' | 'latex' | 'expr' | 'eqn';
+  answerMaxLength?: number;
   latexVariables?: string[];
   latexConstants?: Record<string, number>;
   latexTolerance?: number;
+  subtasks?: string[];
   hints?: string[];
   tags?: string[];
   source?: string;
@@ -306,7 +311,10 @@ const ContributionBody = styled.p`
 const OwnerActions = styled.div`
   display: flex;
   flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
   gap: 8px;
+  width: 100%;
   margin: 0 0 16px;
 `;
 
@@ -593,7 +601,7 @@ const Problems: React.FC = () => {
   const rewardedThisVisit = useRef(false);
   const voteCommentHydrated = useRef(false);
   useEffect(() => {
-    if (!problem?.answerType || problem.answerType === 'str' || problem.answerType === 'latex') return;
+    if (isTextAnswer(problem?.answerType)) return;
   
     const handleWheel = (e: WheelEvent) => {
       if (document.querySelector('.digit-input-container')?.contains(e.target as Node)) {
@@ -795,8 +803,7 @@ const Problems: React.FC = () => {
     });
   }, []);
 
-  const usesHearts = (answerType: string | undefined) =>
-    answerType !== "str" && answerType !== "latex";
+  const usesHearts = (answerType: string | undefined) => !isTextAnswer(answerType);
 
   const shouldDeductHeart = (answerType: string | undefined, previouslySolved: boolean) => {
     if (previouslySolved || !usesHearts(answerType)) return false;
@@ -872,7 +879,7 @@ const Problems: React.FC = () => {
   const getCurrentAnswer = () => {
     if (!problem) return '';
 
-    return problem.answerType === 'str' || problem.answerType === 'latex' ? answer : digits.join('');
+    return isTextAnswer(problem.answerType) ? answer : digits.join('');
   };
   const checkAnswer = async () => {
     const currentAnswer = getCurrentAnswer();
@@ -881,6 +888,10 @@ const Problems: React.FC = () => {
     const cleanAnswer = currentAnswer.trim();
     if (cleanAnswer === "") {
       alert("Please enter an answer");
+      return;
+    }
+    if (exceedsAnswerLimit(cleanAnswer, problem.answerMaxLength)) {
+      alert(t("answer.tooLong"));
       return;
     }
 
@@ -925,18 +936,18 @@ const Problems: React.FC = () => {
       }
 
       const normalizedCorrectAnswer = problem.answer.trim();
-      const isCorrect =
-        problem.answerType === "latex"
-          ? judgeLatexAnswer(
-              {
-                expression: normalizedCorrectAnswer,
-                variables: problem.latexVariables || [],
-                constants: problem.latexConstants || DEFAULT_LATEX_CONSTANTS,
-                tolerance: problem.latexTolerance ?? LATEX_TOLERANCE,
-              },
-              cleanAnswer
-            ).correct
-          : normalizedCorrectAnswer === cleanAnswer;
+      const isCorrect = symbolicKind(problem.answerType)
+        ? judgeSymbolicAnswer(
+            problem.answerType,
+            {
+              expression: normalizedCorrectAnswer,
+              variables: problem.latexVariables || [],
+              constants: problem.latexConstants || DEFAULT_LATEX_CONSTANTS,
+              tolerance: problem.latexTolerance ?? LATEX_TOLERANCE,
+            },
+            cleanAnswer
+          ).correct
+        : normalizedCorrectAnswer === cleanAnswer;
 
       const problemRef = doc(db, "problems", problemId);
       const countedAsNewSolver = await runTransaction(db, async (transaction) => {
@@ -1190,13 +1201,13 @@ const Problems: React.FC = () => {
 
     const answerType = problem.answerType || 'str';
 
-    if (answerType === 'str' || answerType === 'latex') {
+    if (isTextAnswer(answerType)) {
       return (
         <div>
-          {answerType === "latex" && (
+          {symbolicKind(answerType) && (
             <p style={{ color: "#9aa4af", fontSize: 13, margin: "0 0 8px" }}>
-              Enter an equivalent LaTeX expression. Variables:{" "}
-              {(problem.latexVariables || []).join(", ") || "—"}. Tolerance 10^{-3}.
+              {answerType === "eqn" ? t("answer.eqnHelp") : t("answer.exprHelp")}{" "}
+              {t("answer.variables")}: {(problem.latexVariables || []).join(", ") || "—"}.
             </p>
           )}
         <AnswerInputContainer>
@@ -1204,7 +1215,8 @@ const Problems: React.FC = () => {
             type="text"
             value={answer}
             onChange={(e) => setAnswer(e.target.value)}
-            placeholder={answerType === "latex" ? t("problems.answerLatex") : t("problems.answer")}
+            maxLength={problem.answerMaxLength && problem.answerMaxLength > 0 ? problem.answerMaxLength : undefined}
+            placeholder={answerType === "eqn" ? "x^2+3x=0" : answerType === "expr" || answerType === "latex" ? "x+2" : t("problems.answer")}
             onKeyPress={(e) => e.key === 'Enter' && checkAnswer()}
           />
           <SubmitButton onClick={checkAnswer}>
@@ -1283,7 +1295,10 @@ const Problems: React.FC = () => {
   return (
     <CenteredWrapper>
       <SideMenu coinCount={coinCount} />
-      <ProblemHeader>{problem.number}. {problem.name}</ProblemHeader>
+      <ProblemHeader>
+        {problem.number}. {problem.name}
+        {subtaskListOf(problem.subtasks).length > 0 ? <SubtaskBadge>{t("problems.subtask")}</SubtaskBadge> : null}
+      </ProblemHeader>
       <DifficultyLine>
         {t("problems.difficulty")}{" "}
         <DifficultyMark $color={DIFFICULTY_COLORS[displayDifficulty(problem)] || "#fff"}>
@@ -1302,8 +1317,10 @@ const Problems: React.FC = () => {
           ))}
         </ProblemTags>
       )}
+      <OwnerActions>
+        {number ? <ProblemBoardLink to={`/problems/${number}/board`} /> : null}
       {canEditProblem && number && (
-        <OwnerActions>
+        <>
           <EditProblemLink to={`/problems/${number}/edit`}>{t("problems.edit")}</EditProblemLink>
           {problem.creatorUID === user?.uid && (
             <DeleteProblemButton
@@ -1321,8 +1338,9 @@ const Problems: React.FC = () => {
               {t("problems.delete")}
             </DeleteProblemButton>
           )}
-        </OwnerActions>
+        </>
       )}
+      </OwnerActions>
       {isUnofficial && (
         <CreatorLine>
           {t("problems.createdBy")}{" "}

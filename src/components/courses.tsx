@@ -4,6 +4,7 @@ import {
   addDoc,
   collection,
   doc,
+  getDoc,
   getDocs,
   query,
   serverTimestamp,
@@ -28,6 +29,7 @@ import {
 import { syncCourseItemAccess } from "../game/course-item-access";
 import { RatedNickname } from "./rated-nickname";
 import ResourceShareDialog from "./resource-share-dialog";
+import { type SharedEditor } from "../game/edit-share";
 import SideMenu from "./sidemenu";
 
 type NoteOption = { id: string; title: string };
@@ -441,8 +443,11 @@ export default function Courses() {
   const [courseSearch, setCourseSearch] = useState("");
   const [notes, setNotes] = useState<NoteOption[]>([]);
   const [localProblems, setLocalProblems] = useState<LocalOption[]>([]);
+  const [problemLink, setProblemLink] = useState("");
+  const [addingProblem, setAddingProblem] = useState(false);
   const [myOpen, setMyOpen] = useState(false);
   const [shareCourse, setShareCourse] = useState<Course | null>(null);
+  const [shareEditors, setShareEditors] = useState<SharedEditor[]>([]);
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState("");
@@ -571,6 +576,13 @@ export default function Courses() {
                 ? data.sharedWith.filter((uid): uid is string => typeof uid === "string")
                 : [],
               linkAccess: data.linkAccess === true,
+              editLinkAccess: data.editLinkAccess === true,
+              blockedViewers: Array.isArray(data.blockedViewers)
+                ? data.blockedViewers.filter((uid): uid is string => typeof uid === "string")
+                : [],
+              blockedEditors: Array.isArray(data.blockedEditors)
+                ? data.blockedEditors.filter((uid): uid is string => typeof uid === "string")
+                : [],
             } satisfies Course;
           })
           .sort((left, right) => right.createdAt - left.createdAt);
@@ -578,13 +590,18 @@ export default function Courses() {
         if (!active) return;
         setCourses(nextCourses);
         try {
-          const [noteSnap, localSnap] = await Promise.all([
+          const [noteSnap, ownedLocalSnap, sharedLocalSnap] = await Promise.all([
             loadQuery("your notes for the course editor", () =>
               getDocs(query(collection(db, "notebooks"), where("owner", "==", current.uid)))
             ),
             loadQuery("your local problems for the course editor", () =>
               getDocs(
                 query(collection(db, "localProblems"), where("ownerId", "==", current.uid))
+              )
+            ),
+            loadQuery("problems other people allow in courses", () =>
+              getDocs(
+                query(collection(db, "localProblems"), where("allowUseInProblemSets", "==", true))
               )
             ),
           ]);
@@ -598,8 +615,11 @@ export default function Courses() {
               .filter((note) => note.title.trim())
               .sort((left, right) => left.title.localeCompare(right.title))
           );
+          const localDocs = new Map(
+            [...ownedLocalSnap.docs, ...sharedLocalSnap.docs].map((entry) => [entry.id, entry] as const)
+          );
           setLocalProblems(
-            localSnap.docs
+            Array.from(localDocs.values())
               .flatMap((entry) => {
                 const data = entry.data();
                 if (typeof data.title !== "string" || !data.title.trim()) return [];
@@ -688,6 +708,51 @@ export default function Courses() {
     setCreateError("");
     setMyOpen(false);
     setEditorOpen(true);
+  };
+
+  const addProblemByLink = async () => {
+    let problemId = "";
+    try {
+      const url = new URL(problemLink.trim(), window.location.origin);
+      const match = url.pathname.match(/^\/view-local-problem\/([^/]+)\/?$/);
+      problemId = match && url.origin === window.location.origin ? decodeURIComponent(match[1]) : "";
+    } catch {
+      problemId = "";
+    }
+    if (!problemId) {
+      setCreateError(t("problemSets.invalidLocalLink"));
+      return;
+    }
+    setAddingProblem(true);
+    setCreateError("");
+    try {
+      const snapshot = await getDoc(doc(db, "localProblems", problemId));
+      if (!snapshot.exists()) {
+        setCreateError(t("problemSets.localProblemNotFound"));
+        return;
+      }
+      const data = snapshot.data();
+      if (data.ownerId !== user?.uid && data.allowUseInProblemSets !== true) {
+        setCreateError(t("problemSets.localProblemNotShared"));
+        return;
+      }
+      if (typeof data.title !== "string" || !data.title.trim()) {
+        setCreateError(t("problemSets.localProblemUnreadable"));
+        return;
+      }
+      addItem({
+        type: "local",
+        id: snapshot.id,
+        title: data.title,
+        difficulty: typeof data.difficulty === "string" ? data.difficulty : "0",
+        tags: normalizeProblemTags(data.tags),
+      });
+      setProblemLink("");
+    } catch (linkError) {
+      setCreateError(linkError instanceof Error ? linkError.message : t("problemSets.localProblemUnreadable"));
+    } finally {
+      setAddingProblem(false);
+    }
   };
 
   const addItem = (item: CourseItem) => {
@@ -956,11 +1021,12 @@ export default function Courses() {
                             <CompactButton
                               type="button"
                               onClick={() => {
+                                setShareEditors([]);
                                 setShareCourse(course);
                                 setMyOpen(false);
                               }}
                             >
-                              {t("courses.sharePrivately")}
+                              {t("notes.manageEditors")}
                             </CompactButton>
                           </VisibilityCell>
                         </td>
@@ -1088,6 +1154,19 @@ export default function Courses() {
                     ))
                   )}
                 </OptionList>
+                <TextInput
+                  value={problemLink}
+                  placeholder={t("problemSets.localLinkPlaceholder")}
+                  onChange={(event) => setProblemLink(event.target.value)}
+                  disabled={addingProblem}
+                />
+                <CompactButton
+                  type="button"
+                  disabled={addingProblem || !problemLink.trim()}
+                  onClick={() => void addProblemByLink()}
+                >
+                  {t("problemSets.addSharedProblem")}
+                </CompactButton>
               </Catalog>
             </CatalogGrid>
 
@@ -1141,6 +1220,41 @@ export default function Courses() {
           resourcePath={`/courses/${encodeURIComponent(shareCourse.id)}`}
           sharedWith={shareCourse.sharedWith ?? []}
           linkAccess={shareCourse.linkAccess === true}
+          editors={shareEditors}
+          editLinkAccess={shareCourse.editLinkAccess === true}
+          blockedViewers={shareCourse.blockedViewers ?? []}
+          blockedEditors={shareCourse.blockedEditors ?? []}
+          onEditorsChange={setShareEditors}
+          onEditLinkAccessChange={(enabled) => {
+            setCourses((current) =>
+              current.map((course) =>
+                course.id === shareCourse.id ? { ...course, editLinkAccess: enabled } : course
+              )
+            );
+            setShareCourse((current) =>
+              current?.id === shareCourse.id ? { ...current, editLinkAccess: enabled } : current
+            );
+          }}
+          onBlockedViewersChange={(uids) => {
+            setCourses((current) =>
+              current.map((course) =>
+                course.id === shareCourse.id ? { ...course, blockedViewers: uids } : course
+              )
+            );
+            setShareCourse((current) =>
+              current?.id === shareCourse.id ? { ...current, blockedViewers: uids } : current
+            );
+          }}
+          onBlockedEditorsChange={(uids) => {
+            setCourses((current) =>
+              current.map((course) =>
+                course.id === shareCourse.id ? { ...course, blockedEditors: uids } : course
+              )
+            );
+            setShareCourse((current) =>
+              current?.id === shareCourse.id ? { ...current, blockedEditors: uids } : current
+            );
+          }}
           onSharedWithChange={(uids) => {
             setCourses((current) =>
               current.map((course) =>

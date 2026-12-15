@@ -15,6 +15,7 @@ import CreateAccount from "./routes/create-account";
 import { createGlobalStyle, styled } from "styled-components";
 import reset from "styled-reset";
 import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
+import { applyAesthetics, watchAestheticConditions } from "./game/aesthetics";
 import LoadingScreen from "./components/loading-screen";
 import { auth } from "./firebase";
 import CodePrinter from "./components/code-printer";
@@ -32,6 +33,7 @@ import Courses from "./components/courses";
 import CoursePage from "./components/course";
 import Monoids from "./components/monoid";
 import ViewProblem from "./components/view-local-problem";
+import { LocalProblemBoardPage, OfficialProblemBoardPage } from "./components/problem-board";
 import LocalProblemCommunity from "./components/local-problem-community";
 import Notes from "./components/notes";
 import LocalAssistant from "./components/local-assistant";
@@ -210,12 +212,17 @@ const router = createBrowserRouter([
   { path: "/problem-sets", element: protectedPage(<ProblemSets />) },
   { path: "/courses", element: protectedPage(<Courses />) },
   { path: "/courses/:courseId", element: protectedPage(<CoursePage />) },
+  { path: "/problems/:number/board", element: protectedPage(<OfficialProblemBoardPage />) },
   { path: "/problems/:number", element: protectedPage(<Problems />) },
   {
     path: "/problems/:number/edit",
     element: protectedPage(<CreateCommunityProblem />),
   },
   { path: "/monoid/:monoidId", element: protectedAppPage(<Monoids />) },
+  {
+    path: "/view-local-problem/:problemID/board",
+    element: protectedPage(<LocalProblemBoardPage />),
+  },
   {
     path: "/view-local-problem/:problemID?",
     element: protectedPage(<ViewProblem />),
@@ -255,6 +262,8 @@ const router = createBrowserRouter([
   },
 ]);
 
+applyAesthetics();
+
 const GlobalStyles = createGlobalStyle`
   ${reset};
   :root {
@@ -262,6 +271,14 @@ const GlobalStyles = createGlobalStyle`
     --site-background:
       radial-gradient(circle at top center, rgba(26, 115, 232, 0.08), transparent 28%),
       linear-gradient(180deg, #060b17 0%, #09121f 100%);
+    --site-background-color: #060b17;
+    --chalkboard-background: rgb(0, 57, 32);
+    --editor-ink: #1e1e1e;
+    --topbar-background: #2c3e50;
+    --gadtac-accent: #1d9bf0;
+    --gadtac-text: #ffffff;
+    --gadtac-muted: #9aa4af;
+    --gadtac-link: #7ec8ff;
   }
   :root[data-reading-font="academic"] {
     --gadtac-reading-font: Cambria, Georgia, 'Times New Roman', Batang, 'Songti SC', 'Yu Mincho', serif;
@@ -274,13 +291,13 @@ const GlobalStyles = createGlobalStyle`
   }
   html {
     min-height: 100%;
-    background: #060b17;
+    background: var(--site-background-color, #060b17);
   }
   body {
     min-height: 100vh;
     background: var(--site-background);
     background-attachment: fixed;
-    color:white;
+    color: var(--gadtac-text, white);
      font-family: var(--gadtac-reading-font);
      line-height: 1.2;
      padding-top: 60px;
@@ -294,6 +311,9 @@ const GlobalStyles = createGlobalStyle`
   }
   :root[data-fractal-view="true"] body {
     padding-top: 60px;
+  }
+  a {
+    color: var(--gadtac-link, #7ec8ff);
   }
   a[href="/privacy-policy"],
   a[href$="/privacy-policy"] {
@@ -331,9 +351,9 @@ const GlobalStyles = createGlobalStyle`
     border-color: #8aa4ba;
   }
   input[type="checkbox"]:checked {
-    background: #1d9bf0;
-    border-color: #1d9bf0;
-    box-shadow: 0 0 0 3px rgba(29, 155, 240, 0.18);
+    background: var(--gadtac-accent, #1d9bf0);
+    border-color: var(--gadtac-accent, #1d9bf0);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--gadtac-accent, #1d9bf0) 18%, transparent);
   }
   input[type="checkbox"]:checked::after {
     transform: rotate(-45deg) scale(1);
@@ -344,7 +364,7 @@ const GlobalStyles = createGlobalStyle`
     box-shadow: none;
   }
   input[type="checkbox"]:focus-visible {
-    outline: 2px solid #1d9bf0;
+    outline: 2px solid var(--gadtac-accent, #1d9bf0);
     outline-offset: 2px;
   }
 `;
@@ -363,6 +383,7 @@ function App() {
   };
   useEffect(() => {
     init();
+    return watchAestheticConditions();
   }, []);
 
   return (

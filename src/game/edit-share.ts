@@ -11,7 +11,7 @@ import {
 import { db } from "../firebase";
 import { getUserDocument } from "../user-document";
 
-export type ShareCollection = "notebooks" | "localProblems";
+export type ShareCollection = "notebooks" | "localProblems" | "courses" | "problemSets";
 
 export function randomEditToken() {
   const bytes = new Uint8Array(16);

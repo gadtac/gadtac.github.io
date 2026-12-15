@@ -12,7 +12,10 @@ import { db } from "../firebase";
 import { getUserDocument } from "../user-document";
 import { useLanguage } from "../language";
 import { normalizeProblemTags } from "../game/problem-tags";
-import { DIFFICULTY_COLORS } from "../game/difficulty";
+import { subtaskListOf } from "../game/answer-kind";
+import { DIFFICULTY_COLORS, displayDifficulty } from "../game/difficulty";
+import { ResultPager } from "./result-pager";
+import { SubtaskBadge } from "./problem-board";
 import { usePageTitle } from "../page-title";
 import { RatedNickname } from "./rated-nickname";
 import SideMenu from "./sidemenu";
@@ -24,6 +27,7 @@ type PublicLocalProblem = {
   ownerName: string;
   difficulty: string;
   tags: string[];
+  hasSubtasks: boolean;
   createdAt: number;
 };
 
@@ -45,9 +49,33 @@ const Intro = styled.p`
   line-height: 1.5;
 `;
 
-const SearchInput = styled.input`
-  width: min(100%, 420px);
+const FilterRow = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
   margin-bottom: 18px;
+`;
+
+const SearchInput = styled.input`
+  flex: 1 1 220px;
+  width: auto;
+  min-width: 180px;
+  max-width: 360px;
+  margin: 0;
+  padding: 10px 12px;
+  color: #fff;
+  background: #101316;
+  border: 1px solid #454f59;
+  border-radius: 7px;
+  font: inherit;
+  box-sizing: border-box;
+`;
+
+const DifficultySelect = styled.select`
+  flex: 0 0 140px;
+  width: 140px;
+  margin: 0;
   padding: 10px 12px;
   color: #fff;
   background: #101316;
@@ -150,6 +178,10 @@ export default function LocalProblemCommunity() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
+  const [difficultyFilter, setDifficultyFilter] = useState("");
+  const [tagFilter, setTagFilter] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
   usePageTitle(t("localProblemCommunity.title"));
 
   useEffect(() => {
@@ -167,8 +199,13 @@ export default function LocalProblemCommunity() {
             title: data.title.trim(),
             ownerId: typeof data.ownerId === "string" ? data.ownerId : "",
             ownerName: typeof data.ownerName === "string" ? data.ownerName : "",
-            difficulty: typeof data.difficulty === "string" ? data.difficulty : "0",
+            difficulty: displayDifficulty({
+              difficulty: typeof data.difficulty === "string" ? data.difficulty : "",
+              communityDifficulty:
+                typeof data.communityDifficulty === "string" ? data.communityDifficulty : "",
+            }),
             tags: normalizeProblemTags(data.tags),
+            hasSubtasks: subtaskListOf(data.subtasks).length > 0,
             createdAt: data.timestamp instanceof Timestamp ? data.timestamp.toMillis() : 0,
           }];
         }).sort((left, right) => right.createdAt - left.createdAt);
@@ -212,11 +249,23 @@ export default function LocalProblemCommunity() {
   }, [t]);
 
   const searchText = search.trim().toLocaleLowerCase();
-  const filteredProblems = problems.filter((problem) =>
-    `${problem.title} ${problem.ownerName} ${problem.difficulty} ${problem.tags.join(" ")}`
+  const tagText = tagFilter.trim().toLocaleLowerCase();
+  const wantsSubtasks = tagText === "#subtask" || tagText === "subtask";
+  const filteredProblems = problems.filter((problem) => {
+    const matchesSearch = `${problem.title} ${problem.ownerName} ${problem.difficulty} ${problem.tags.join(" ")}`
       .toLocaleLowerCase()
-      .includes(searchText)
-  );
+      .includes(searchText);
+    const matchesDifficulty = !difficultyFilter || problem.difficulty === difficultyFilter;
+    const matchesTag =
+      !tagText ||
+      (wantsSubtasks
+        ? problem.hasSubtasks
+        : problem.tags.some((tag) => tag.toLocaleLowerCase().includes(tagText)));
+    return matchesSearch && matchesDifficulty && matchesTag;
+  });
+  const pageCount = Math.max(1, Math.ceil(filteredProblems.length / pageSize));
+  const safePage = Math.min(page, pageCount);
+  const visibleProblems = filteredProblems.slice((safePage - 1) * pageSize, safePage * pageSize);
 
   return (
     <>
@@ -224,13 +273,43 @@ export default function LocalProblemCommunity() {
       <Page>
         <Heading>{t("localProblemCommunity.title")}</Heading>
         <Intro>{t("localProblemCommunity.intro")}</Intro>
-        <SearchInput
-          type="search"
-          aria-label={t("localProblemCommunity.search")}
-          placeholder={t("localProblemCommunity.search")}
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-        />
+        <FilterRow>
+          <SearchInput
+            type="search"
+            aria-label={t("localProblemCommunity.search")}
+            placeholder={t("localProblemCommunity.search")}
+            value={search}
+            onChange={(event) => {
+              setSearch(event.target.value);
+              setPage(1);
+            }}
+          />
+          <SearchInput
+            type="search"
+            aria-label={t("playground.tags")}
+            placeholder={`${t("playground.tags")} / #subtask`}
+            value={tagFilter}
+            onChange={(event) => {
+              setTagFilter(event.target.value);
+              setPage(1);
+            }}
+          />
+          <DifficultySelect
+            aria-label={t("localProblem.difficulty")}
+            value={difficultyFilter}
+            onChange={(event) => {
+              setDifficultyFilter(event.target.value);
+              setPage(1);
+            }}
+          >
+            <option value="">{t("localProblem.difficulty")}</option>
+            {["0", "N", "Z", "Q", "R", "C", "H", "O", "S"].map((value) => (
+              <option key={value} value={value}>
+                {value}
+              </option>
+            ))}
+          </DifficultySelect>
+        </FilterRow>
         {error ? (
           <ErrorMessage>{error}</ErrorMessage>
         ) : loading ? (
@@ -241,11 +320,12 @@ export default function LocalProblemCommunity() {
           </Message>
         ) : (
           <ProblemList>
-            {filteredProblems.map((problem) => (
+            {visibleProblems.map((problem) => (
               <ProblemCard key={problem.id}>
                 <ProblemInfo>
                   <ProblemTitle to={`/view-local-problem/${encodeURIComponent(problem.id)}`}>
                     {problem.title}
+                    {problem.hasSubtasks ? <SubtaskBadge>{t("problems.subtask")}</SubtaskBadge> : null}
                   </ProblemTitle>
                   <Meta>
                     <RatedNickname
@@ -276,6 +356,18 @@ export default function LocalProblemCommunity() {
             ))}
           </ProblemList>
         )}
+        {filteredProblems.length > 0 ? (
+          <ResultPager
+            page={safePage}
+            pageCount={pageCount}
+            pageSize={pageSize}
+            onPage={setPage}
+            onPageSize={(size) => {
+              setPageSize(size);
+              setPage(1);
+            }}
+          />
+        ) : null}
       </Page>
     </>
   );

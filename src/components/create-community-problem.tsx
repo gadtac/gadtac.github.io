@@ -17,14 +17,13 @@ import { ProblemTagsField } from "./problem-tags-field";
 import { usePageTitle } from "../page-title";
 import {
   DEFAULT_LATEX_CONSTANTS,
-  LATEX_TOLERANCE,
   formatConstantMap,
-  parseConstantMap,
-  parseSymbolList,
-  validateLatexSpec,
+  prepareSymbolicAnswer,
+  symbolicKind,
 } from "../game/latex-answer";
+import { ANSWER_KINDS, answerLimitOf, normalizeAnswerKind, parseSubtaskList, subtaskListOf } from "../game/answer-kind";
 
-const answerTypes = ["str", "dig3", "dig5", "dig7", "latex"] as const;
+const answerTypes = ANSWER_KINDS;
 const difficulties = ["0", "N", "Z", "Q", "R", "C", "H", "O", "S"] as const;
 type AnswerType = (typeof answerTypes)[number];
 
@@ -218,6 +217,8 @@ export default function CreateCommunityProblem() {
   const [problemType, setProblemType] = useState<"problem" | "challenge">("problem");
   const [exampleAnswer, setExampleAnswer] = useState("");
   const [answerType, setAnswerType] = useState<AnswerType>("str");
+  const [answerMaxLength, setAnswerMaxLength] = useState("");
+  const [subtasks, setSubtasks] = useState("");
   const [latexVariables, setLatexVariables] = useState("x, y");
   const [latexConstants, setLatexConstants] = useState(formatConstantMap(DEFAULT_LATEX_CONSTANTS));
   const [difficulty, setDifficulty] = useState("0");
@@ -291,9 +292,9 @@ export default function CreateCommunityProblem() {
         setAnswer(typeof data.answer === "string" ? data.answer : "");
         setProblemType(data.isChallenge === true ? "challenge" : "problem");
         setExampleAnswer(typeof data.exampleAnswer === "string" ? data.exampleAnswer : "");
-        setAnswerType(
-          answerTypes.includes(data.answerType as AnswerType) ? (data.answerType as AnswerType) : "str"
-        );
+        setAnswerType(normalizeAnswerKind(data.answerType));
+        setAnswerMaxLength(answerLimitOf(data.answerMaxLength) ? String(answerLimitOf(data.answerMaxLength)) : "");
+        setSubtasks(subtaskListOf(data.subtasks).join(", "));
         setDifficulty(typeof data.difficulty === "string" ? data.difficulty : "0");
         setTags(normalizeProblemTags(data.tags));
         setHints(Array.isArray(data.hints) && data.hints.length > 0 ? data.hints.map(String) : [""]);
@@ -340,20 +341,16 @@ export default function CreateCommunityProblem() {
     }
 
     const trimmedAnswer = answer.trim();
-    let latexVariablesList: string[] | undefined;
-    let latexConstantsMap: Record<string, number> | undefined;
-    if (answerType === "latex") {
+    let symbolic: ReturnType<typeof prepareSymbolicAnswer> = null;
+    if (symbolicKind(answerType)) {
       try {
-        latexVariablesList = parseSymbolList(latexVariables);
-        latexConstantsMap = parseConstantMap(latexConstants);
-        validateLatexSpec({
-          expression: trimmedAnswer,
-          variables: latexVariablesList,
-          constants: latexConstantsMap,
-          tolerance: LATEX_TOLERANCE,
-        });
+        symbolic = prepareSymbolicAnswer(answerType, trimmedAnswer, latexVariables, latexConstants);
       } catch (latexError) {
-        setError(latexError instanceof Error ? latexError.message : "Invalid LaTeX answer settings.");
+        setError(
+          latexError instanceof Error
+            ? String((latexError as { message?: unknown }).message || "Invalid expression settings.")
+            : "Invalid expression settings."
+        );
         return;
       }
     } else if (answerType !== "str") {
@@ -366,14 +363,12 @@ export default function CreateCommunityProblem() {
 
     setSubmitting(true);
     try {
-      const latexFields =
-        answerType === "latex"
-          ? {
-              latexVariables: latexVariablesList,
-              latexConstants: latexConstantsMap,
-              latexTolerance: LATEX_TOLERANCE,
-            }
-          : {};
+      const latexFields = symbolic || {};
+      const limit = answerLimitOf(answerMaxLength);
+      const extraFields = {
+        ...(limit ? { answerMaxLength: limit } : { answerMaxLength: null }),
+        subtasks: parseSubtaskList(subtasks),
+      };
 
       if (editing && problemDocId) {
         await updateDoc(doc(db, "problems", problemDocId), {
@@ -384,6 +379,7 @@ export default function CreateCommunityProblem() {
           isChallenge: problemType === "challenge",
           exampleAnswer: problemType === "challenge" ? exampleAnswer.trim() : "",
           ...latexFields,
+          ...extraFields,
           difficulty,
           tags,
           hints: hints.map((hint) => hint.trim()).filter(Boolean),
@@ -411,6 +407,7 @@ export default function CreateCommunityProblem() {
         isChallenge: problemType === "challenge",
         exampleAnswer: problemType === "challenge" ? exampleAnswer.trim() : "",
         ...latexFields,
+        ...extraFields,
         difficulty,
         tags,
         hints: hints.map((hint) => hint.trim()).filter(Boolean),
@@ -458,7 +455,7 @@ export default function CreateCommunityProblem() {
               <Input
                 value={answer}
                 onChange={(e) => setAnswer(e.target.value)}
-                placeholder={answerType === "latex" ? "ln |x-y|" : ""}
+                placeholder={answerType === "eqn" ? "x^2+3x=0" : answerType === "expr" ? "x+2" : ""}
                 required
               />
             </Field>
@@ -492,18 +489,33 @@ export default function CreateCommunityProblem() {
               >
                 {answerTypes.map((type) => (
                   <option key={type} value={type}>
-                    {type}
+                    {type === "expr" ? "Expression" : type === "eqn" ? "Equation" : type}
                   </option>
                 ))}
               </Select>
             </Field>
-            {answerType === "latex" && (
+            {(answerType === "str" || symbolicKind(answerType)) && (
+              <Field>
+                Character limit
+                <Input
+                  value={answerMaxLength}
+                  inputMode="numeric"
+                  placeholder="No limit"
+                  onChange={(event) => setAnswerMaxLength(event.target.value.replace(/[^\d]/g, "").slice(0, 4))}
+                />
+              </Field>
+            )}
+            <Field>
+              Subtasks
+              <Input value={subtasks} placeholder="12, 13" onChange={(event) => setSubtasks(event.target.value)} />
+            </Field>
+            {symbolicKind(answerType) && (
               <>
                 <Note>
-                  The judge substitutes random values for the variables and accepts an answer if it
-                  matches within 10^{-3}. If the official value is undefined at a point but the
-                  submission is defined, that point still counts as a pass. Variable symbols and
-                  constant symbols cannot collide.
+                  {answerType === "eqn"
+                    ? "Form A=B, for example x^2+3x=0."
+                    : "Form A, for example x+2."}{" "}
+                  The judge substitutes random values and accepts a match within 10^{-3}.
                 </Note>
                 <Field>
                   Variables

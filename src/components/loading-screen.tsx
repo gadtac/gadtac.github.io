@@ -1,4 +1,5 @@
 import { styled } from "styled-components";
+import { loadingMessage } from "../game/aesthetics";
 
 const Wrapper = styled.div`
   height: 100vh;
@@ -14,7 +15,7 @@ const Text = styled.span`
 export default function LoadingScreen() {
   return (
     <Wrapper>
-      <Text>Hang on a bit...</Text>
+      <Text>{loadingMessage()}</Text>
     </Wrapper>
   );
 }

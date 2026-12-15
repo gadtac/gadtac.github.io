@@ -26,6 +26,8 @@ import { joinGamma, loadPeople } from "../game/gamma-people";
 import { SciCount } from "./sci-count";
 import { articleFromData, type ForumArticle } from "../game/gamma-articles";
 import { usePageTitle } from "../page-title";
+import { useLanguage } from "../language";
+import { LARGE_PUBLIC_ROOM, rejectEditLink, rejectEditLinkPaste } from "../game/edit-link-guard";
 
 type Tab = "all" | "recommended" | "notice";
 
@@ -217,6 +219,7 @@ function sortArticles(articles: ForumArticle[]) {
 }
 
 export default function GammaForum() {
+  const { t } = useLanguage();
   const { gammaId, forumId } = useParams<{ gammaId: string; forumId: string }>();
   const navigate = useNavigate();
   const [gammaName, setGammaName] = useState("Gamma");
@@ -285,6 +288,9 @@ export default function GammaForum() {
     const current = auth.currentUser;
     if (!current || !gammaId || !forumId) {
       navigate("/login");
+      return;
+    }
+    if (Object.keys(people).length >= LARGE_PUBLIC_ROOM && rejectEditLink(content, t("board.publicEditWarning"))) {
       return;
     }
     if (!title.trim()) return;
@@ -382,6 +388,10 @@ export default function GammaForum() {
             />
             <TextArea
               value={content}
+              onPaste={(event) => {
+                if (Object.keys(people).length < LARGE_PUBLIC_ROOM) return;
+                rejectEditLinkPaste(event, t("board.publicEditWarning"));
+              }}
               onChange={(event) => setContent(event.target.value)}
               placeholder="Write an article. Markdown and LaTeX are supported."
             />

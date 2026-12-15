@@ -26,18 +26,23 @@ import { rememberSharedProject } from "../game/shared-projects";
 import { normalizeProblemTags } from "../game/problem-tags";
 import {
   DEFAULT_LATEX_CONSTANTS,
-  LATEX_TOLERANCE,
   formatConstantMap,
-  parseConstantMap,
-  parseSymbolList,
-  validateLatexSpec,
+  prepareSymbolicAnswer,
+  symbolicKind,
 } from "../game/latex-answer";
+import {
+  ANSWER_KINDS,
+  answerLimitOf,
+  normalizeAnswerKind,
+  parseSubtaskList,
+  subtaskListOf,
+  type AnswerKind,
+} from "../game/answer-kind";
 import { ProblemTagsField } from "./problem-tags-field";
-import ResourceShareDialog from "./resource-share-dialog";
 
 const difficulties = ["0", "N", "Z", "Q", "R", "C", "H", "O", "S"] as const;
-const answerTypes = ["str", "dig3", "dig5", "dig7", "latex"] as const;
-type AnswerType = (typeof answerTypes)[number];
+const answerTypes = ANSWER_KINDS;
+type AnswerType = AnswerKind;
 
 const SuggestionWrapper = styled.div`
   background-color: #2c2200;
@@ -167,6 +172,20 @@ const AnswerValueField = styled(MetaField)`
   min-width: 0;
 `;
 
+const CompactButton = styled.button`
+  justify-self: start;
+  width: fit-content;
+  padding: 7px 14px;
+  border: 0;
+  border-radius: 999px;
+  background: #1d9bf0;
+  color: #fff;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+`;
+
 const FormatError = styled.p`
   margin: 0;
   color: #ff8a8a;
@@ -183,6 +202,15 @@ type LocalProblemEditorOptions = {
   onClose: () => void;
   onSaved: (problem: { id: string; title: string }) => void;
   onDeleted: (id: string) => void;
+  onHydrate?: (
+    data: Record<string, unknown>,
+    meta: { id: string; canWrite: boolean; isOwner: boolean },
+  ) => void;
+  collectExtra?: () => Promise<Record<string, unknown>>;
+  onSavedDocument?: (id: string) => Promise<string | void>;
+  sharingLinkAccess?: () => boolean;
+  noticeText?: () => string;
+  noticeRevision?: () => string;
 };
 
 export type LocalProblemEditorState = {
@@ -190,6 +218,13 @@ export type LocalProblemEditorState = {
   onTitleChange: (title: string) => void;
   input: string;
   onInputChange: (input: string) => void;
+  pageIndex: number;
+  pageCount: number;
+  pages: string[];
+  goToPage: (index: number) => void;
+  setPageCount: (count: number) => void;
+  addPage: () => void;
+  deletePage: () => void;
   status: string;
   projectId: string | null;
   canShare: boolean;
@@ -212,6 +247,21 @@ export type LocalProblemEditorState = {
   onDeleteById: (id: string, title?: string) => Promise<void>;
   onDelete?: () => void;
 };
+
+function noticeRevisionFrom(data: Record<string, unknown>) {
+  const notice = typeof data.notice === "string" ? data.notice : "";
+  const hash = typeof data.noticePasswordHash === "string" ? data.noticePasswordHash : "";
+  const enabled = data.noticeEnabled === true || notice.trim().length > 0 || hash.length > 0;
+  return `${notice}\0${enabled}\0${hash}\0`;
+}
+
+function readProblemPages(data: { pages?: unknown; context?: unknown }) {
+  const stored = Array.isArray(data.pages)
+    ? data.pages.filter((page): page is string => typeof page === "string")
+    : [];
+  if (stored.length > 0) return stored;
+  return [typeof data.context === "string" ? data.context : ""];
+}
 
 function digitCountFor(answerType: AnswerType): number | null {
   if (!answerType.startsWith("dig")) return null;
@@ -251,9 +301,17 @@ export function useLocalProblemEditor({
   onClose,
   onSaved,
   onDeleted,
+  onHydrate,
+  collectExtra,
+  onSavedDocument,
+  sharingLinkAccess,
+  noticeText,
+  noticeRevision,
 }: LocalProblemEditorOptions): LocalProblemEditorState {
   const { t } = useLanguage();
   const [title, setTitle] = useState("");
+  const [pages, setPages] = useState<string[]>([""]);
+  const [pageIndex, setPageIndex] = useState(0);
   const [input, setInput] = useState("");
   const [answer, setAnswer] = useState("");
   const [isChallenge, setIsChallenge] = useState(false);
@@ -267,15 +325,29 @@ export function useLocalProblemEditor({
   const [difficulty, setDifficulty] = useState("0");
   const [tags, setTags] = useState<string[]>([]);
   const [answerType, setAnswerType] = useState<AnswerType>("str");
+  const [answerMaxLength, setAnswerMaxLength] = useState("");
   const [latexVariables, setLatexVariables] = useState("x, y");
   const [latexConstants, setLatexConstants] = useState(formatConstantMap(DEFAULT_LATEX_CONSTANTS));
+  const [acceptDifficultyVotes, setAcceptDifficultyVotes] = useState(false);
+  const [hints, setHints] = useState<string[]>([]);
+  const [subtasks, setSubtasks] = useState("");
   const [readonly, setReadonly] = useState(false);
   const [canShare, setCanShare] = useState(false);
-  const [sharedReaders, setSharedReaders] = useState<string[]>([]);
-  const [shareDialogOpen, setShareDialogOpen] = useState(false);
   const [linkAccess, setLinkAccess] = useState(false);
   const loadGenerationRef = useRef(0);
   const baselineRef = useRef<string | null>(null);
+  const onHydrateRef = useRef(onHydrate);
+  const collectExtraRef = useRef(collectExtra);
+  const onSavedDocumentRef = useRef(onSavedDocument);
+  const sharingLinkAccessRef = useRef(sharingLinkAccess);
+  const noticeTextRef = useRef(noticeText);
+  const noticeRevisionRef = useRef(noticeRevision);
+  onHydrateRef.current = onHydrate;
+  collectExtraRef.current = collectExtra;
+  onSavedDocumentRef.current = onSavedDocument;
+  sharingLinkAccessRef.current = sharingLinkAccess;
+  noticeTextRef.current = noticeText;
+  noticeRevisionRef.current = noticeRevision;
 
   const signatureFor = (values: {
     title: string;
@@ -288,12 +360,18 @@ export function useLocalProblemEditor({
     difficulty: string;
     tags: string[];
     answerType: AnswerType;
+    answerMaxLength: string;
     latexVariables: string;
     latexConstants: string;
+    acceptDifficultyVotes: boolean;
+    hints: string[];
+    subtasks: string;
+    pages: string[];
   }) =>
     JSON.stringify([
       values.title,
       values.input,
+      values.pages,
       values.answer,
       values.isChallenge,
       values.exampleAnswer,
@@ -302,13 +380,21 @@ export function useLocalProblemEditor({
       values.difficulty,
       values.tags,
       values.answerType,
+      values.answerMaxLength,
       values.latexVariables,
       values.latexConstants,
+      values.acceptDifficultyVotes,
+      values.hints,
+      values.subtasks,
     ]);
 
-  const currentSignature = signatureFor({
+  const livePages = pages.length > 0 ? [...pages] : [""];
+  const liveIndex = Math.min(Math.max(0, pageIndex), livePages.length - 1);
+  livePages[liveIndex] = input;
+  const currentSignature = `${signatureFor({
     title,
     input,
+    pages: livePages,
     answer,
     isChallenge,
     exampleAnswer,
@@ -317,9 +403,13 @@ export function useLocalProblemEditor({
     difficulty,
     tags,
     answerType,
+    answerMaxLength,
     latexVariables,
     latexConstants,
-  });
+    acceptDifficultyVotes,
+    hints,
+    subtasks,
+  })}\n${noticeRevisionRef.current?.() ?? ""}`;
   const isDirty = baselineRef.current !== null && baselineRef.current !== currentSignature;
 
   const resetToNewProject = () => {
@@ -334,11 +424,18 @@ export function useLocalProblemEditor({
       difficulty: "0",
       tags: [] as string[],
       answerType: "str" as AnswerType,
+      answerMaxLength: "",
       latexVariables: "x, y",
       latexConstants: formatConstantMap(DEFAULT_LATEX_CONSTANTS),
+      acceptDifficultyVotes: false,
+      hints: [] as string[],
+      subtasks: "",
+      pages: [""],
     };
-    baselineRef.current = signatureFor(defaults);
+    baselineRef.current = `${signatureFor(defaults)}\n${noticeRevisionFrom({})}`;
     setTitle("");
+    setPages([""]);
+    setPageIndex(0);
     setInput("");
     setAnswer("");
     setIsChallenge(false);
@@ -349,15 +446,31 @@ export function useLocalProblemEditor({
     setDifficulty("0");
     setTags([]);
     setAnswerType("str");
+    setAnswerMaxLength("");
     setLatexVariables("x, y");
+    setAcceptDifficultyVotes(false);
+    setHints([]);
+    setSubtasks("");
     setLatexConstants(formatConstantMap(DEFAULT_LATEX_CONSTANTS));
     setSuggestedTitle(null);
     setError("");
     setReadonly(false);
     setCanShare(false);
-    setSharedReaders([]);
     setLinkAccess(false);
-    setShareDialogOpen(false);
+    onHydrateRef.current?.(
+      {
+        readers: [],
+        linkAccess: false,
+        editLinkAccess: false,
+        blockedViewers: [],
+        blockedEditors: [],
+        editorsCanManageNoticePassword: false,
+        notice: "",
+        noticeEnabled: false,
+        noticePasswordHash: "",
+      },
+      { id: "", canWrite: true, isOwner: true },
+    );
   };
 
   const handleLoadProject = async (id: string, generation: number) => {
@@ -389,8 +502,22 @@ export function useLocalProblemEditor({
       }
       if (generation !== loadGenerationRef.current) return;
 
+      const asUids = (value: unknown) =>
+        Array.isArray(value) ? value.filter((uid): uid is string => typeof uid === "string") : [];
+      const blockedViewers = asUids(data.blockedViewers);
+      const blockedEditors = asUids(data.blockedEditors);
+      if (user && !isOwner && blockedViewers.includes(user.uid)) {
+        setError("You cannot open this problem.");
+        setReadonly(true);
+        setCanShare(false);
+        setLoading(false);
+        return;
+      }
+      if (user && !isOwner && blockedEditors.includes(user.uid)) canWrite = false;
+
       const loadedTitle = typeof data.title === "string" ? data.title : "";
-      const loadedInput = typeof data.context === "string" ? data.context : "";
+      const loadedPages = readProblemPages(data);
+      const loadedInput = loadedPages[0] || "";
       const loadedIsChallenge = data.isChallenge === true;
       const loadedExampleAnswer =
         typeof data.exampleAnswer === "string" ? data.exampleAnswer : "";
@@ -398,9 +525,16 @@ export function useLocalProblemEditor({
       const loadedIsPublic = data.isPublic === true;
       const loadedDifficulty = typeof data.difficulty === "string" ? data.difficulty : "0";
       const loadedTags = normalizeProblemTags(data.tags);
-      const loadedType = answerTypes.includes(data.answerType as AnswerType)
-        ? (data.answerType as AnswerType)
-        : "str";
+      const loadedType = normalizeAnswerKind(data.answerType);
+      const loadedLimit = answerLimitOf(data.answerMaxLength);
+      const loadedMaxLength = loadedLimit ? String(loadedLimit) : "";
+      const loadedAccept =
+        data.acceptDifficultyVotes === true ||
+        (loadedDifficulty === "" && data.acceptDifficultyVotes !== false);
+      const loadedHints = Array.isArray(data.hints)
+        ? data.hints.filter((hint): hint is string => typeof hint === "string")
+        : [];
+      const loadedSubtasks = subtaskListOf(data.subtasks).join(", ");
       const rawAnswer = String(data.answer || "");
       const loadedDigitCount = digitCountFor(loadedType);
       const loadedAnswer = loadedDigitCount
@@ -412,7 +546,7 @@ export function useLocalProblemEditor({
         data.latexConstants && typeof data.latexConstants === "object"
           ? formatConstantMap(data.latexConstants as Record<string, number>)
           : formatConstantMap(DEFAULT_LATEX_CONSTANTS);
-      baselineRef.current = signatureFor({
+      baselineRef.current = `${signatureFor({
         title: loadedTitle,
         input: loadedInput,
         answer: loadedAnswer,
@@ -423,27 +557,33 @@ export function useLocalProblemEditor({
         difficulty: loadedDifficulty,
         tags: loadedTags,
         answerType: loadedType,
+        answerMaxLength: loadedMaxLength,
         latexVariables: loadedLatexVariables,
         latexConstants: loadedLatexConstants,
-      });
+        acceptDifficultyVotes: loadedAccept,
+        hints: loadedHints,
+        subtasks: loadedSubtasks,
+        pages: loadedPages,
+      })}\n${noticeRevisionFrom(data)}`;
 
       setCanShare(isOwner);
       setReadonly(!canWrite);
       setTitle(loadedTitle);
+      setPages(loadedPages);
+      setPageIndex(0);
       setInput(loadedInput);
       setIsChallenge(loadedIsChallenge);
       setExampleAnswer(loadedExampleAnswer);
       setAllowUseInProblemSets(loadedAllowUseInProblemSets);
       setIsPublic(loadedIsPublic);
       setLinkAccess(data.linkAccess === true);
-      setSharedReaders(
-        Array.isArray(data.readers)
-          ? data.readers.filter((uid): uid is string => typeof uid === "string")
-          : []
-      );
       setDifficulty(loadedDifficulty);
       setTags(loadedTags);
       setAnswerType(loadedType);
+      setAnswerMaxLength(loadedMaxLength);
+      setAcceptDifficultyVotes(loadedAccept);
+      setHints(loadedHints);
+      setSubtasks(loadedSubtasks);
       setAnswer(loadedAnswer);
       setLatexVariables(loadedLatexVariables);
       setLatexConstants(loadedLatexConstants);
@@ -469,6 +609,7 @@ export function useLocalProblemEditor({
           shared: true,
         });
       }
+      onHydrateRef.current?.(data, { id, canWrite, isOwner });
     } catch (loadError) {
       if (generation === loadGenerationRef.current) {
         const message = loadError instanceof Error ? loadError.message : JSON.stringify(loadError);
@@ -503,16 +644,12 @@ export function useLocalProblemEditor({
       return null;
     }
     if (!trimmed) return t("localProblem.answerRequired");
-    if (answerType === "latex") {
+    if (symbolicKind(answerType)) {
       try {
-        validateLatexSpec({
-          expression: trimmed,
-          variables: parseSymbolList(latexVariables),
-          constants: parseConstantMap(latexConstants),
-        });
+        prepareSymbolicAnswer(answerType, trimmed, latexVariables, latexConstants);
         return null;
       } catch (latexError) {
-        return latexError instanceof Error ? latexError.message : "Invalid LaTeX answer settings.";
+        return latexError instanceof Error ? latexError.message : "Invalid expression settings.";
       }
     }
     return null;
@@ -528,7 +665,7 @@ export function useLocalProblemEditor({
       alert("Please enter a title.");
       return false;
     }
-    if (!input.trim()) {
+    if (!flushPages().some((page) => page.trim()) && !(noticeTextRef.current?.() || "").trim()) {
       alert("Please enter the context.");
       return false;
     }
@@ -539,12 +676,9 @@ export function useLocalProblemEditor({
       return false;
     }
 
-    let latexVariablesList: string[] | undefined;
-    let latexConstantsMap: Record<string, number> | undefined;
-    if (answerType === "latex") {
-      latexVariablesList = parseSymbolList(latexVariables);
-      latexConstantsMap = parseConstantMap(latexConstants);
-    }
+    const symbolic = symbolicKind(answerType)
+      ? prepareSymbolicAnswer(answerType, answer.trim(), latexVariables, latexConstants)
+      : null;
 
     let trimmedTitle = title.trim();
     if (asNew || !currentProjectId || canShare) {
@@ -574,31 +708,39 @@ export function useLocalProblemEditor({
     }
 
     setSuggestedTitle(null);
+    const extra = (await collectExtraRef.current?.()) ?? {};
     const isNewProject = asNew || !currentProjectId;
     const ref = isNewProject
       ? doc(collection(db, "localProblems"))
       : doc(db, "localProblems", currentProjectId);
     const normalizedTags = normalizeProblemTags(tags);
     const savedExampleAnswer = isChallenge ? exampleAnswer.trim() : "";
+    const savedPages = flushPages();
     const data: Record<string, unknown> = {
       title: trimmedTitle,
-      context: input,
+      context: savedPages.join("\n\n---\n\n"),
+      pages: savedPages,
       answer: answer.trim(),
       isChallenge,
       exampleAnswer: savedExampleAnswer,
       allowUseInProblemSets,
       isPublic,
-      linkAccess,
+      linkAccess: sharingLinkAccessRef.current?.() ?? linkAccess,
       difficulty,
+      acceptDifficultyVotes: difficulty.trim() === "" && acceptDifficultyVotes,
+      hints: hints.map((hint) => hint.trim()).filter(Boolean),
+      subtasks: parseSubtaskList(subtasks),
       tags: normalizedTags,
       answerType,
+      answerMaxLength: answerLimitOf(answerMaxLength) ?? deleteField(),
       timestamp: serverTimestamp(),
     };
     if (isNewProject) data.ownerId = user.uid;
-    if (answerType === "latex") {
-      data.latexVariables = latexVariablesList;
-      data.latexConstants = latexConstantsMap;
-      data.latexTolerance = LATEX_TOLERANCE;
+    Object.assign(data, extra);
+    if (symbolic) {
+      data.latexVariables = symbolic.latexVariables;
+      data.latexConstants = symbolic.latexConstants;
+      data.latexTolerance = symbolic.latexTolerance;
     } else {
       data.latexVariables = deleteField();
       data.latexConstants = deleteField();
@@ -614,14 +756,22 @@ export function useLocalProblemEditor({
       setLoading(true);
       setError("");
       await setDoc(ref, data, { merge: true });
+      const savedNotice = (await onSavedDocumentRef.current?.(ref.id)) || "";
       setCurrentProjectId(ref.id);
       setCanShare(true);
       setReadonly(false);
       setTitle(trimmedTitle);
+      setPages(savedPages);
       setAnswer(answer.trim());
       setExampleAnswer(savedExampleAnswer);
       setTags(normalizedTags);
-      baselineRef.current = signatureFor({
+      const savedHints = hints.map((hint) => hint.trim()).filter(Boolean);
+      const savedSubtasks = parseSubtaskList(subtasks).join(", ");
+      const savedAccept = difficulty.trim() === "" && acceptDifficultyVotes;
+      setHints(savedHints);
+      setSubtasks(savedSubtasks);
+      setAcceptDifficultyVotes(savedAccept);
+      baselineRef.current = `${signatureFor({
         title: trimmedTitle,
         input,
         answer: answer.trim(),
@@ -632,9 +782,14 @@ export function useLocalProblemEditor({
         difficulty,
         tags: normalizedTags,
         answerType,
+        answerMaxLength,
         latexVariables,
         latexConstants,
-      });
+        acceptDifficultyVotes: savedAccept,
+        hints: savedHints,
+        subtasks: savedSubtasks,
+        pages: savedPages,
+      })}\n${savedNotice}`;
       onSaved({ id: ref.id, title: trimmedTitle });
       if (isNewProject) onOpen(ref.id);
       return true;
@@ -768,7 +923,7 @@ export function useLocalProblemEditor({
           >
             {answerTypes.map((type) => (
               <option key={type} value={type}>
-                {type}
+                {type === "expr" ? t("answer.expr") : type === "eqn" ? t("answer.eqn") : type}
               </option>
             ))}
           </Select>
@@ -787,13 +942,27 @@ export function useLocalProblemEditor({
             placeholder={
               digitCount
                 ? "0".repeat(digitCount)
-                : answerType === "latex"
-                  ? "ln |x-y|"
-                  : t("localProblem.answer")
+                : answerType === "expr"
+                  ? "x+2"
+                  : answerType === "eqn"
+                    ? "x^2+3x=0"
+                    : t("localProblem.answer")
             }
           />
         </AnswerValueField>
       </AnswerRow>
+      {answerType === "str" || symbolicKind(answerType) ? (
+        <MetaField>
+          {t("answer.maxLength")}
+          <TextInput
+            value={answerMaxLength}
+            inputMode="numeric"
+            disabled={loading || !user || readonly}
+            placeholder="—"
+            onChange={(event) => setAnswerMaxLength(event.target.value.replace(/[^\d]/g, "").slice(0, 4))}
+          />
+        </MetaField>
+      ) : null}
       <SharingSetting>
         <input
           type="checkbox"
@@ -815,14 +984,11 @@ export function useLocalProblemEditor({
         </MetaField>
       )}
       {formatError && <FormatError>{formatError}</FormatError>}
-      {answerType === "latex" && (
+      {symbolicKind(answerType) && (
         <>
-          <Note>
-            The judge substitutes random values for the variables and accepts an answer if it
-            matches within 10^{-3}. Variable symbols and constant symbols cannot collide.
-          </Note>
+          <Note>{answerType === "eqn" ? t("answer.eqnHelp") : t("answer.exprHelp")}</Note>
           <MetaField>
-            Variables
+            {t("answer.variables")}
             <TextInput
               value={latexVariables}
               disabled={loading || !user || readonly}
@@ -831,7 +997,7 @@ export function useLocalProblemEditor({
             />
           </MetaField>
           <MetaField>
-            Constants
+            {t("answer.constants")}
             <TextInput
               value={latexConstants}
               disabled={loading || !user || readonly}
@@ -846,14 +1012,61 @@ export function useLocalProblemEditor({
         <Select
           value={difficulty}
           disabled={loading || !user || readonly}
-          onChange={(event) => setDifficulty(event.target.value)}
+          onChange={(event) => {
+            const next = event.target.value;
+            setDifficulty(next);
+            if (!next) setAcceptDifficultyVotes(true);
+          }}
         >
+          <option value="">—</option>
           {difficulties.map((value) => (
             <option key={value} value={value}>
               {value}
             </option>
           ))}
         </Select>
+      </MetaField>
+      {difficulty.trim() === "" && (
+        <SharingSetting>
+          <input
+            type="checkbox"
+            checked={acceptDifficultyVotes}
+            disabled={loading || !user || readonly}
+            onChange={(event) => setAcceptDifficultyVotes(event.target.checked)}
+          />
+          {t("localProblem.acceptDifficulty")}
+        </SharingSetting>
+      )}
+      <MetaField>
+        {t("problems.subtasks")}
+        <TextInput
+          value={subtasks}
+          disabled={loading || !user || readonly}
+          placeholder="1, 2"
+          onChange={(event) => setSubtasks(event.target.value)}
+        />
+        <Note>{t("problems.subtaskHint")}</Note>
+      </MetaField>
+      <MetaField>
+        {t("problems.hints")}
+        {hints.map((hint, index) => (
+          <AnswerRow key={index}>
+            <TextInput
+              value={hint}
+              disabled={loading || !user || readonly}
+              placeholder={t("localProblem.hintNumber", { number: index + 1 })}
+              onChange={(event) =>
+                setHints((current) => current.map((item, itemIndex) => (itemIndex === index ? event.target.value : item)))
+              }
+            />
+            <CompactButton type="button" onClick={() => setHints((current) => current.filter((_, itemIndex) => itemIndex !== index))}>
+              {t("localProblem.removeHint")}
+            </CompactButton>
+          </AnswerRow>
+        ))}
+        <CompactButton type="button" onClick={() => setHints((current) => [...current, ""])}>
+          {t("localProblem.addHint")}
+        </CompactButton>
       </MetaField>
       <ProblemTagsField
         tags={tags}
@@ -882,26 +1095,69 @@ export function useLocalProblemEditor({
     </MetaPanel>
   );
 
-  const shareDialog =
-    shareDialogOpen && currentProjectId ? (
-      <ResourceShareDialog
-        collectionName="localProblems"
-        resourceId={currentProjectId}
-        resourceTitle={title}
-        resourcePath={`/view-local-problem/${encodeURIComponent(currentProjectId)}`}
-        sharedWith={sharedReaders}
-        linkAccess={linkAccess}
-        onSharedWithChange={setSharedReaders}
-        onLinkAccessChange={setLinkAccess}
-        onClose={() => setShareDialogOpen(false)}
-      />
-    ) : null;
+  const flushPages = () => {
+    const next = pages.length > 0 ? [...pages] : [""];
+    const index = Math.min(Math.max(0, pageIndex), next.length - 1);
+    next[index] = input;
+    return next;
+  };
+
+  const goToPage = (index: number) => {
+    const next = flushPages();
+    const clamped = Math.min(Math.max(0, index), next.length - 1);
+    setPages(next);
+    setPageIndex(clamped);
+    setInput(next[clamped] || "");
+  };
+
+  const addPage = () => {
+    const next = flushPages();
+    const insertAt = Math.min(pageIndex, next.length - 1) + 1;
+    next.splice(insertAt, 0, "");
+    setPages(next);
+    setPageIndex(insertAt);
+    setInput("");
+  };
+
+  const deletePage = () => {
+    const next = flushPages();
+    if (next.length <= 1) return;
+    const removedAt = Math.min(pageIndex, next.length - 1);
+    next.splice(removedAt, 1);
+    const nextIndex = Math.min(removedAt, next.length - 1);
+    setPages(next);
+    setPageIndex(nextIndex);
+    setInput(next[nextIndex] || "");
+  };
+
+  const setPageCount = (count: number) => {
+    const flushed = flushPages();
+    const nextCount = Math.max(1, Math.min(500, Math.floor(count)));
+    if (nextCount === flushed.length) return;
+    const next =
+      nextCount > flushed.length
+        ? [...flushed, ...Array.from({ length: nextCount - flushed.length }, () => "")]
+        : flushed.slice(0, nextCount);
+    const nextIndex = Math.min(pageIndex, next.length - 1);
+    setPages(next);
+    setPageIndex(nextIndex);
+    setInput(next[nextIndex] || "");
+  };
+
+  const shareDialog = null;
 
   return {
     title,
     onTitleChange,
     input,
     onInputChange: setInput,
+    pageIndex: liveIndex,
+    pageCount: livePages.length,
+    pages: livePages,
+    goToPage,
+    setPageCount,
+    addPage,
+    deletePage,
     status: currentProjectId
       ? `${readonly ? "Viewing" : "Editing"} "${title.trim() || currentProjectId}"`
       : loading
@@ -924,7 +1180,7 @@ export function useLocalProblemEditor({
     onNew: resetToNewProject,
     onCopyViewLink: handleCopyViewLink,
     onCopyEditLink: handleCopyEditLink,
-    onOpenShare: () => setShareDialogOpen(true),
+    onOpenShare: () => undefined,
     onDeleteById: deleteProject,
     onDelete:
       currentProjectId && canShare

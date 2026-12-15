@@ -21,15 +21,25 @@ import { stripPearlMarkers } from "./editor-settings-modal";
 import { useLanguage } from "../language";
 import { usePageTitle } from "../page-title";
 import { normalizeProblemTags } from "../game/problem-tags";
+import { NotebookPageBar } from "./portfolio-body";
 import { DIFFICULTY_COLORS } from "../game/difficulty";
 import {
   DEFAULT_LATEX_CONSTANTS,
   LATEX_TOLERANCE,
-  judgeLatexAnswer,
+  judgeSymbolicAnswer,
+  symbolicKind,
 } from "../game/latex-answer";
+import {
+  answerLimitOf,
+  exceedsAnswerLimit,
+  isTextAnswer,
+  normalizeAnswerKind,
+  subtaskListOf,
+  type AnswerKind,
+} from "../game/answer-kind";
+import { ProblemBoardLink, ProblemHints, SolverDifficultyVote, SubtaskBadge } from "./problem-board";
 
-const answerTypes = ["str", "dig3", "dig5", "dig7", "latex"] as const;
-type AnswerType = (typeof answerTypes)[number];
+type AnswerType = AnswerKind;
 
 const CourseReturnBar = styled(Link)`
   position: sticky;
@@ -263,6 +273,11 @@ interface ProblemData {
   latexVariables?: string[];
   latexConstants?: Record<string, number>;
   latexTolerance?: number;
+  pages?: string[];
+  answerMaxLength?: number;
+  hints?: string[];
+  subtasks?: unknown;
+  acceptDifficultyVotes?: boolean;
   ownerId?: string;
   isPublic?: boolean;
   linkAccess?: boolean;
@@ -298,17 +313,19 @@ const ScorePenaltyBox = styled.div<ScorePenaltyBoxProps>`
 `;
 
 function parseAnswerType(value: unknown): AnswerType {
-  return answerTypes.includes(value as AnswerType) ? (value as AnswerType) : "str";
+  return normalizeAnswerKind(value);
 }
 
 function isAnswerCorrect(
-  data: { answer?: string; answerType?: string; latexVariables?: string[]; latexConstants?: Record<string, number>; latexTolerance?: number },
+  data: { answer?: string; answerType?: string; latexVariables?: string[]; latexConstants?: Record<string, number>; latexTolerance?: number; answerMaxLength?: number },
   submitted: string
 ) {
+  if (exceedsAnswerLimit(submitted, data.answerMaxLength)) return false;
   const expected = stripPearlMarkers(data.answer || "").trim();
   const answerType = parseAnswerType(data.answerType);
-  if (answerType === "latex") {
-    return judgeLatexAnswer(
+  if (symbolicKind(answerType)) {
+    return judgeSymbolicAnswer(
+      answerType,
       {
         expression: expected,
         variables: data.latexVariables || [],
@@ -337,6 +354,8 @@ export default function ViewProblem() {
   const [title, setTitle] = useState("");
   usePageTitle(title);
   const [context, setContext] = useState("");
+  const [pages, setPages] = useState<string[]>([]);
+  const [pageIndex, setPageIndex] = useState(0);
   const [numSolvers, setNumSolvers] = useState(0);
   const [numSubmissions, setNumSubmissions] = useState(0);
   const [savedAnswer, setSavedAnswer] = useState("");
@@ -350,7 +369,11 @@ export default function ViewProblem() {
   const [difficulty, setDifficulty] = useState("0");
   const [tags, setTags] = useState<string[]>([]);
   const [answerType, setAnswerType] = useState<AnswerType>("str");
+  const [answerMaxLength, setAnswerMaxLength] = useState<number | null>(null);
   const [latexVariables, setLatexVariables] = useState<string[]>([]);
+  const [hints, setHints] = useState<string[]>([]);
+  const [subtasks, setSubtasks] = useState<string[]>([]);
+  const [acceptDifficultyVotes, setAcceptDifficultyVotes] = useState(false);
 
   useEffect(() => {
     const auth = getAuth();
@@ -415,17 +438,33 @@ export default function ViewProblem() {
         const loadedAnswerType = parseAnswerType(data.answerType);
 
         setTitle(data.title || "Untitled Problem");
-        setContext(stripPearlMarkers(data.context || ""));
+        const loadedPages = (
+          Array.isArray(data.pages)
+            ? data.pages.filter((page: unknown): page is string => typeof page === "string")
+            : []
+        );
+        const statement =
+          loadedPages.length > 0 ? loadedPages : [typeof data.context === "string" ? data.context : ""];
+        setPages(statement.map((page) => stripPearlMarkers(page)));
+        setPageIndex(0);
+        setContext(stripPearlMarkers(statement[0] || ""));
         setNumSolvers(data.numSolvers || 0);
         setNumSubmissions(data.numSubmissions || 0);
         setSavedAnswer(data.answer || "");
         setContest(contestID);
         setProblemScore(data.score || 0);
         setProblemPenalty(data.penalty || 0);
-        setDifficulty(typeof data.difficulty === "string" ? data.difficulty : "0");
+        const loadedDifficulty = typeof data.difficulty === "string" ? data.difficulty : "0";
+        setDifficulty(loadedDifficulty);
         setTags(normalizeProblemTags(data.tags));
         setAnswerType(loadedAnswerType);
+        setAnswerMaxLength(answerLimitOf(data.answerMaxLength));
         setLatexVariables(Array.isArray(data.latexVariables) ? data.latexVariables : []);
+        setHints(Array.isArray(data.hints) ? data.hints.filter((hint: unknown): hint is string => typeof hint === "string") : []);
+        setSubtasks(subtaskListOf(data.subtasks));
+        setAcceptDifficultyVotes(
+          loadedDifficulty.trim() === "" && data.acceptDifficultyVotes !== false
+        );
         setUserAnswer("");
 
         if (contestID) {
@@ -468,7 +507,7 @@ export default function ViewProblem() {
   }, [authReady, problemID, userID]);
 
   useEffect(() => {
-    if (answerType === "str" || answerType === "latex") {
+    if (isTextAnswer(answerType)) {
       setDigits([]);
       return;
     }
@@ -485,7 +524,7 @@ export default function ViewProblem() {
   }, []);
 
   const getCurrentAnswer = () => {
-    if (answerType === "str" || answerType === "latex") return userAnswer.trim();
+    if (isTextAnswer(answerType)) return userAnswer.trim();
     return digits.join("");
   };
 
@@ -493,6 +532,10 @@ export default function ViewProblem() {
     const submitted = getCurrentAnswer();
     if (submitted === "") {
       alert("Please enter an answer.");
+      return;
+    }
+    if (exceedsAnswerLimit(submitted, answerMaxLength)) {
+      alert(t("answer.tooLong"));
       return;
     }
 
@@ -619,22 +662,23 @@ export default function ViewProblem() {
   };
 
   const renderAnswerInput = () => {
-    if (answerType === "str" || answerType === "latex") {
+    if (isTextAnswer(answerType)) {
       return (
         <div>
-          {answerType === "latex" && (
+          {symbolicKind(answerType) && (
             <LatexHint>
-              Enter an equivalent LaTeX expression. Variables:{" "}
-              {latexVariables.join(", ") || "—"}. Tolerance 10^{-3}.
+              {answerType === "eqn" ? t("answer.eqnHelp") : t("answer.exprHelp")}{" "}
+              {t("answer.variables")}: {latexVariables.join(", ") || "—"}.
             </LatexHint>
           )}
           <AnswerInputContainer>
             <AnswerInput
               type="text"
               value={userAnswer}
+              maxLength={answerMaxLength ?? undefined}
               onChange={(event) => setUserAnswer(event.target.value)}
               placeholder={
-                answerType === "latex" ? t("problems.answerLatex") : t("problems.answer")
+                answerType === "eqn" ? "x^2+3x=0" : answerType === "expr" ? "x+2" : t("problems.answer")
               }
               onKeyDown={(event) => {
                 if (event.key === "Enter") void handleSubmitAnswer();
@@ -711,7 +755,10 @@ export default function ViewProblem() {
         </ScorePenaltyBox>
       )}
 
-      <ProblemHeader>{title}</ProblemHeader>
+      <ProblemHeader>
+        {title}
+        {subtasks.length > 0 ? <SubtaskBadge>{t("problems.subtask")}</SubtaskBadge> : null}
+      </ProblemHeader>
       <DifficultyLine>
         {t("problems.difficulty")}{" "}
         <DifficultyMark $color={DIFFICULTY_COLORS[difficulty] || "#fff"}>
@@ -733,8 +780,9 @@ export default function ViewProblem() {
           ))}
         </ProblemTags>
       )}
-      {userID && problemData?.ownerId === userID && (
-        <OwnerActions>
+      <OwnerActions>
+        {problemID ? <ProblemBoardLink to={`/view-local-problem/${encodeURIComponent(problemID)}/board`} /> : null}
+        {userID && problemData?.ownerId === userID && (
           <DeleteButton
             type="button"
             onClick={() => {
@@ -754,12 +802,40 @@ export default function ViewProblem() {
           >
             {t("problems.delete")}
           </DeleteButton>
-        </OwnerActions>
-      )}
+        )}
+      </OwnerActions>
+      <ProblemHints
+        hints={hints}
+        solved={hasSolved}
+        storageKey={problemID ? `gadtac-local-hints:${problemID}` : undefined}
+      />
+      {problemID ? (
+        <SolverDifficultyVote
+          collectionName="localProblems"
+          problemId={problemID}
+          enabled={acceptDifficultyVotes}
+          solved={hasSolved}
+        />
+      ) : null}
 
       <ProblemContent>
+        {pages.length > 1 ? (
+          <NotebookPageBar
+            pageIndex={pageIndex}
+            pageCount={pages.length}
+            readOnly
+            onPrev={() => setPageIndex((current) => Math.max(0, current - 1))}
+            onNext={() => setPageIndex((current) => Math.min(pages.length - 1, current + 1))}
+            onGoToPage={(index) =>
+              setPageIndex(Math.min(Math.max(0, index), Math.max(0, pages.length - 1)))
+            }
+            onSetPageCount={() => undefined}
+            onAdd={() => undefined}
+            onDelete={() => undefined}
+          />
+        ) : null}
         <ReactMarkdown remarkPlugins={[remarkMath, remarkGfm]} rehypePlugins={[rehypeKatex]}>
-          {context}
+          {pages[pageIndex] || context}
         </ReactMarkdown>
       </ProblemContent>
 

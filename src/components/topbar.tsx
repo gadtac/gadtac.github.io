@@ -25,7 +25,7 @@ const TopBarContainer = styled.div`
   padding: 0 16px;
   font-size: 18px;
   font-weight: bold;
-  background-color: #2c3e50;
+  background: var(--topbar-background, #2c3e50);
   color: white;
   z-index: 10000;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);

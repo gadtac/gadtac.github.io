@@ -25,6 +25,8 @@ import { recordUserComment } from "../game/user-progress";
 import { ChatMessageBody } from "./chat-message-body";
 import AttachProblemWidget from "./attach-problem-widget";
 import { appendProblemLink } from "../game/attachable-problems";
+import { rejectEditLink, rejectEditLinkPaste } from "../game/edit-link-guard";
+import { useLanguage } from "../language";
 import { loadRatingStyle } from "../game/rating-cache";
 
 // Then in your Layout component, replace the TopBar JSX with:
@@ -388,6 +390,7 @@ const fetchRatings = async (uid: string) => {
 // ...imports and styled components...
 
 export default function PostEpsilonForm() {
+  const { t } = useLanguage();
   const [isLoading, setLoading] = useState(false);
   const [epsilon, setEpsilon] = useState("");
   const [epsilons, setEpsilons] = useState<any[]>([]);
@@ -510,6 +513,7 @@ export default function PostEpsilonForm() {
 
   const handleUpdateComment = async () => {
     if (!user || !editingComment || !editingCommentText.trim()) return;
+    if (rejectEditLink(editingCommentText, t("board.publicEditWarning"))) return;
 
     try {
       await updateDoc(
@@ -557,6 +561,7 @@ export default function PostEpsilonForm() {
 
   const handleUpdateEpsilon = async () => {
     if (!user || !editingEpsilonId || !editingEpsilonText.trim()) return;
+    if (rejectEditLink(editingEpsilonText, t("board.publicEditWarning"))) return;
 
     try {
       await updateDoc(doc(db, "epsilons", editingEpsilonId), {
@@ -572,6 +577,7 @@ export default function PostEpsilonForm() {
   // Comment handler
   const handleAddComment = async (epsilonId: string) => {
     if (!user || !commentInputs[epsilonId]?.trim()) return;
+    if (rejectEditLink(commentInputs[epsilonId] || "", t("board.publicEditWarning"))) return;
     try {
       const userDoc = (await getDocs(query(collection(db, "users"), where("id", "==", user.uid)))).docs[0]?.data();
       if (!userDoc?.nickname) return navigate("/login");
@@ -602,6 +608,7 @@ export default function PostEpsilonForm() {
   const onSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!auth.currentUser || isLoading || !epsilon.trim() || epsilon.length > 1024) return;
+    if (rejectEditLink(epsilon, t("board.publicEditWarning"))) return;
     setLoading(true);
     try {
       const user = auth.currentUser;
@@ -629,7 +636,14 @@ export default function PostEpsilonForm() {
       <SideMenu coinCount={coinCount} />
       <Container>
         <Form onSubmit={onSubmit}>
-          <TextArea rows={5} maxLength={1024} onChange={(e) => setEpsilon(e.target.value)} value={epsilon} placeholder="What is happening?!" />
+          <TextArea
+            rows={5}
+            maxLength={1024}
+            onChange={(e) => setEpsilon(e.target.value)}
+            onPaste={(event) => rejectEditLinkPaste(event, t("board.publicEditWarning"))}
+            value={epsilon}
+            placeholder="What is happening?!"
+          />
           <AttachProblemWidget onAttach={(problem) => setEpsilon((current) => appendProblemLink(current, problem))} />
           <SubmitBtn type="submit" value={isLoading ? "Posting..." : "Post Epsilon"} />
         </Form>
@@ -666,6 +680,7 @@ export default function PostEpsilonForm() {
                   >
                     <CommentInput
                       value={editingEpsilonText}
+                      onPaste={(event) => rejectEditLinkPaste(event, t("board.publicEditWarning"))}
                       onChange={(event) => setEditingEpsilonText(event.target.value)}
                     />
                     <AttachProblemWidget
@@ -715,6 +730,7 @@ export default function PostEpsilonForm() {
                     <CommentInput
                       rows={3}
                       value={commentInputs[epsilon.id] || ""}
+                      onPaste={(event) => rejectEditLinkPaste(event, t("board.publicEditWarning"))}
                       onChange={(e) => setCommentInputs(prev => ({
                         ...prev,
                         [epsilon.id]: e.target.value
@@ -754,6 +770,7 @@ export default function PostEpsilonForm() {
                             <CommentInput
                               rows={3}
                               value={editingCommentText}
+                              onPaste={(event) => rejectEditLinkPaste(event, t("board.publicEditWarning"))}
                               onChange={(event) =>
                                 setEditingCommentText(event.target.value)
                               }

@@ -16,14 +16,13 @@ import { getNextProblemNumber } from "../problem-number";
 import { ProblemTagsField } from "./problem-tags-field";
 import {
   DEFAULT_LATEX_CONSTANTS,
-  LATEX_TOLERANCE,
   formatConstantMap,
-  parseConstantMap,
-  parseSymbolList,
-  validateLatexSpec,
+  prepareSymbolicAnswer,
+  symbolicKind,
 } from "../game/latex-answer";
+import { ANSWER_KINDS, answerLimitOf, parseSubtaskList } from "../game/answer-kind";
 
-const answerTypes = ["str", "dig3", "dig5", "dig7", "latex"] as const;
+const answerTypes = ANSWER_KINDS;
 const difficulties = ["0", "N", "Z", "Q", "R", "C", "H", "O", "S"] as const;
 type AnswerType = (typeof answerTypes)[number];
 type SourceMode = "omit" | "manual" | "user";
@@ -206,6 +205,8 @@ export default function CreateProblem() {
   const [problemType, setProblemType] = useState<"problem" | "challenge">("problem");
   const [exampleAnswer, setExampleAnswer] = useState("");
   const [answerType, setAnswerType] = useState<AnswerType>("str");
+  const [answerMaxLength, setAnswerMaxLength] = useState("");
+  const [subtasks, setSubtasks] = useState("");
   const [latexVariables, setLatexVariables] = useState("x, y");
   const [latexConstants, setLatexConstants] = useState(formatConstantMap(DEFAULT_LATEX_CONSTANTS));
   const [difficulty, setDifficulty] = useState("0");
@@ -289,20 +290,16 @@ export default function CreateProblem() {
       return;
     }
 
-    let latexVariablesList: string[] | undefined;
-    let latexConstantsMap: Record<string, number> | undefined;
-    if (answerType === "latex") {
+    let symbolic: ReturnType<typeof prepareSymbolicAnswer> = null;
+    if (symbolicKind(answerType)) {
       try {
-        latexVariablesList = parseSymbolList(latexVariables);
-        latexConstantsMap = parseConstantMap(latexConstants);
-        validateLatexSpec({
-          expression: answer.trim(),
-          variables: latexVariablesList,
-          constants: latexConstantsMap,
-          tolerance: LATEX_TOLERANCE,
-        });
+        symbolic = prepareSymbolicAnswer(answerType, answer.trim(), latexVariables, latexConstants);
       } catch (latexError) {
-        setError(latexError instanceof Error ? latexError.message : "Invalid LaTeX answer settings.");
+        setError(
+          latexError instanceof Error
+            ? String((latexError as { message?: unknown }).message || "Invalid expression settings.")
+            : "Invalid expression settings."
+        );
         return;
       }
     }
@@ -326,13 +323,9 @@ export default function CreateProblem() {
         answerType,
         isChallenge: problemType === "challenge",
         exampleAnswer: problemType === "challenge" ? exampleAnswer.trim() : "",
-        ...(answerType === "latex"
-          ? {
-              latexVariables: latexVariablesList,
-              latexConstants: latexConstantsMap,
-              latexTolerance: LATEX_TOLERANCE,
-            }
-          : {}),
+        ...(symbolic || {}),
+        ...(answerLimitOf(answerMaxLength) ? { answerMaxLength: answerLimitOf(answerMaxLength) } : {}),
+        subtasks: parseSubtaskList(subtasks),
         difficulty,
         tags,
         hints: hints.map((hint) => hint.trim()).filter(Boolean),
@@ -407,18 +400,20 @@ export default function CreateProblem() {
               />
             </Field>
           )}
-          <Field>Answer type<Select value={answerType} onChange={(e) => setAnswerType(e.target.value as AnswerType)}>{answerTypes.map((type) => <option key={type} value={type}>{type}</option>)}</Select></Field>
-          {answerType === "latex" && (
+          <Field>Answer type<Select value={answerType} onChange={(e) => setAnswerType(e.target.value as AnswerType)}>{answerTypes.map((type) => <option key={type} value={type}>{type === "expr" ? "Expression" : type === "eqn" ? "Equation" : type}</option>)}</Select></Field>
+          {(answerType === "str" || symbolicKind(answerType)) && (
+            <Field>Character limit<Input value={answerMaxLength} inputMode="numeric" onChange={(e) => setAnswerMaxLength(e.target.value.replace(/[^\d]/g, "").slice(0, 4))} placeholder="No limit" /></Field>
+          )}
+          {symbolicKind(answerType) && (
             <>
               <p style={{ margin: 0, color: "#9aa4af", fontSize: 13, lineHeight: 1.4 }}>
-                The judge substitutes random values for the variables and accepts an answer if it matches within 10^{-3}.
-                If the official value is undefined at a point but the submission is defined, that point still counts as a pass.
-                Variable symbols and constant symbols cannot collide. Tolerance is 10^{-3}.
+                {answerType === "eqn" ? "Form A=B, for example x^2+3x=0." : "Form A, for example x+2."} Tolerance is 10^{-3}.
               </p>
               <Field>Variables<Input value={latexVariables} onChange={(e) => setLatexVariables(e.target.value)} placeholder="x, y" required /></Field>
               <Field>Constants<Input value={latexConstants} onChange={(e) => setLatexConstants(e.target.value)} placeholder="pi=3.1415926535, e=2.71828182845" required /></Field>
             </>
           )}
+          <Field>Subtasks<Input value={subtasks} onChange={(e) => setSubtasks(e.target.value)} placeholder="12, 13" /></Field>
           <Field>Difficulty<Select value={difficulty} onChange={(e) => setDifficulty(e.target.value)}>{difficulties.map((value) => <option key={value} value={value}>{value}</option>)}</Select></Field>
           <ProblemTagsField tags={tags} onChange={setTags} />
           <div>

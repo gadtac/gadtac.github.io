@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import ReactMarkdown from "./gadtac-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
@@ -81,7 +81,7 @@ const PageBar = styled.div`
   flex-wrap: wrap;
 `;
 
-const PageButton = styled.button`
+export const PageButton = styled.button`
   padding: 6px 12px;
   border: 1px solid #3a4a59;
   border-radius: 8px;
@@ -131,6 +131,8 @@ export function NotebookPageBar({
   onAdd,
   onDelete,
   pageLabel,
+  showPages = true,
+  trailing,
 }: {
   pageIndex: number;
   pageCount: number;
@@ -142,6 +144,8 @@ export function NotebookPageBar({
   onAdd: () => void;
   onDelete: () => void;
   pageLabel?: string;
+  showPages?: boolean;
+  trailing?: ReactNode;
 }) {
   const [nText, setNText] = useState(String(pageIndex + 1));
   const [mText, setMText] = useState(String(pageCount));
@@ -178,6 +182,8 @@ export function NotebookPageBar({
 
   return (
     <PageBar>
+      {showPages ? (
+      <>
       <PageButton type="button" disabled={Boolean(pageLabel) || pageIndex <= 0} onClick={onPrev}>
         ←
       </PageButton>
@@ -226,10 +232,13 @@ export function NotebookPageBar({
       </PageButton>
       {!readOnly && (
         <PageButton type="button" disabled={Boolean(pageLabel)} onClick={onAdd}>
-          + Page
+          New Page
         </PageButton>
       )}
-      {!readOnly && pageCount > 1 && (
+      </>
+      ) : null}
+      {trailing}
+      {showPages && !readOnly && pageCount > 1 && (
         <PageButton type="button" disabled={Boolean(pageLabel)} onClick={onDelete}>
           Delete page
         </PageButton>

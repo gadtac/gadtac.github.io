@@ -7,15 +7,16 @@ import {
   addAffiliation,
   removeAffiliation,
 } from "../game/profile-info";
+import { KOREAN_SCHOOLS, visitingFromKorea } from "../game/korean-schools";
+import { useLanguage } from "../language";
+import { SchoolLabel } from "./school-label";
 
-const Grid = styled.div<{ $stacked?: boolean }>`
+const Grid = styled.div`
   display: grid;
-  grid-template-columns: ${(props) => (props.$stacked ? "1fr" : "minmax(0, 1fr) minmax(0, 1fr)")};
-  gap: 18px 28px;
-
-  @media (max-width: 720px) {
-    grid-template-columns: 1fr;
-  }
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  width: 520px;
+  max-width: 100%;
 `;
 
 const Block = styled.div`
@@ -63,14 +64,15 @@ const Remove = styled.button`
 `;
 
 const AddRow = styled.div`
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 72px;
   align-items: center;
   gap: 12px;
   width: 100%;
 `;
 
 const AddInput = styled.input`
-  flex: 1;
+  width: 100%;
   min-width: 0;
   padding: 7px 10px;
   border-radius: 999px;
@@ -81,8 +83,24 @@ const AddInput = styled.input`
   font-size: 13px;
 `;
 
+const Suggestions = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+`;
+
+const Suggestion = styled.button`
+  border: 1px solid #3d5270;
+  border-radius: 999px;
+  background: #18283d;
+  color: #d7e6f8;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+`;
+
 const AddButton = styled.button`
-  flex-shrink: 0;
+  width: 72px;
   border: 0;
   border-radius: 999px;
   padding: 7px 16px;
@@ -98,15 +116,23 @@ function AffiliationEditor({
   icon,
   values,
   placeholder,
+  suggestions,
   onChange,
 }: {
   label: string;
   icon: ReactNode;
   values: string[];
   placeholder: string;
+  suggestions?: string[];
   onChange: (next: string[]) => void;
 }) {
+  const { t } = useLanguage();
   const [draft, setDraft] = useState("");
+  const needle = draft.trim().toLocaleLowerCase();
+  const matches = (suggestions || [])
+    .filter((school) => !needle || school.toLocaleLowerCase().includes(needle))
+    .filter((school) => !values.some((value) => value.toLocaleLowerCase() === school.toLocaleLowerCase()))
+    .slice(0, 8);
 
   const submit = () => {
     const next = addAffiliation(values, draft);
@@ -125,19 +151,20 @@ function AffiliationEditor({
       <ChipRow>
         {values.map((value, index) => (
           <Chip key={`${value}-${index}`}>
-            {value}
+            <SchoolLabel name={value} />
             <Remove type="button" onClick={() => onChange(removeAffiliation(values, index))}>
               ×
             </Remove>
           </Chip>
         ))}
       </ChipRow>
+      {suggestions ? <p style={{ margin: 0, color: "#9eb0c6", fontSize: 12 }}>{t("schools.manual")}</p> : null}
       {values.length < MAX_AFFILIATIONS && (
         <AddRow>
           <AddInput
             value={draft}
             maxLength={MAX_AFFILIATION_LENGTH}
-            placeholder={placeholder}
+            placeholder={suggestions ? t("schools.search") : placeholder}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter") {
@@ -151,6 +178,23 @@ function AffiliationEditor({
           </AddButton>
         </AddRow>
       )}
+      {matches.length > 0 && values.length < MAX_AFFILIATIONS && (
+        <Suggestions>
+          {matches.map((school) => (
+            <Suggestion
+              key={school}
+              type="button"
+              onClick={() => {
+                const next = addAffiliation(values, school);
+                if (next.length !== values.length) onChange(next);
+                setDraft("");
+              }}
+            >
+              {school}
+            </Suggestion>
+          ))}
+        </Suggestions>
+      )}
     </Block>
   );
 }
@@ -160,21 +204,20 @@ export function AffiliationFields({
   workplaces,
   onSchoolsChange,
   onWorkplacesChange,
-  stacked = false,
 }: {
   schools: string[];
   workplaces: string[];
   onSchoolsChange: (next: string[]) => void;
   onWorkplacesChange: (next: string[]) => void;
-  stacked?: boolean;
 }) {
   return (
-    <Grid $stacked={stacked}>
+    <Grid>
       <AffiliationEditor
         label="Schools"
         icon={<SchoolIcon size={16} />}
         values={schools}
         placeholder="School name"
+        suggestions={visitingFromKorea() ? KOREAN_SCHOOLS : undefined}
         onChange={onSchoolsChange}
       />
       <AffiliationEditor

@@ -27,12 +27,7 @@ import {
   type ContestProblemDraft,
   type ContestTimingMode,
 } from "../game/contest-spec";
-import {
-  LATEX_TOLERANCE,
-  parseConstantMap,
-  parseSymbolList,
-  validateLatexSpec,
-} from "../game/latex-answer";
+import { prepareSymbolicAnswer, symbolicKind } from "../game/latex-answer";
 import { ProblemTagsField } from "./problem-tags-field";
 import { usePageTitle } from "../page-title";
 import SideMenu from "./sidemenu";
@@ -320,16 +315,11 @@ export default function CreateContest() {
       return "Every problem needs a name, statement, and answer.";
     }
     const answer = problem.answer.trim();
-    if (problem.answerType === "latex") {
+    if (symbolicKind(problem.answerType)) {
       try {
-        validateLatexSpec({
-          expression: answer,
-          variables: parseSymbolList(problem.latexVariables),
-          constants: parseConstantMap(problem.latexConstants),
-          tolerance: LATEX_TOLERANCE,
-        });
+        prepareSymbolicAnswer(problem.answerType, answer, problem.latexVariables, problem.latexConstants);
       } catch (latexError) {
-        return latexError instanceof Error ? latexError.message : "Invalid LaTeX settings.";
+        return latexError instanceof Error ? latexError.message : "Invalid expression settings.";
       }
     } else if (problem.answerType !== "str") {
       const digits = Number(problem.answerType.replace("dig", ""));
@@ -393,13 +383,12 @@ export default function CreateContest() {
         problemIds.push(problemRef.id);
         scores.push(problem.difficulty);
         const latexFields =
-          problem.answerType === "latex"
-            ? {
-                latexVariables: parseSymbolList(problem.latexVariables),
-                latexConstants: parseConstantMap(problem.latexConstants),
-                latexTolerance: LATEX_TOLERANCE,
-              }
-            : {};
+          prepareSymbolicAnswer(
+            problem.answerType,
+            problem.answer.trim(),
+            problem.latexVariables,
+            problem.latexConstants
+          ) || {};
         batch.set(problemRef, {
           title: problem.title.trim(),
           context: problem.context.trim(),
@@ -610,12 +599,12 @@ export default function CreateContest() {
                 >
                   {CONTEST_ANSWER_TYPES.map((type) => (
                     <option key={type} value={type}>
-                      {type}
+                      {type === "expr" ? "Expression" : type === "eqn" ? "Equation" : type}
                     </option>
                   ))}
                 </Select>
               </Field>
-              {current.answerType === "latex" ? (
+              {current.answerType === "latex" || current.answerType === "expr" || current.answerType === "eqn" ? (
                 <>
                   <Field>
                     Variables

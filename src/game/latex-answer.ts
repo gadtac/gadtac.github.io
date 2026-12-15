@@ -315,6 +315,81 @@ function evaluateCompiled(
   }
 }
 
+export function splitEquation(source: string): { left: string; right: string } | null {
+  let depth = 0;
+  for (let i = 0; i < source.length; i += 1) {
+    const ch = source[i];
+    if (ch === "(" || ch === "{") depth += 1;
+    else if (ch === ")" || ch === "}") depth = Math.max(0, depth - 1);
+    else if (ch === "=" && depth === 0) {
+      const left = source.slice(0, i).trim();
+      const right = source.slice(i + 1).trim();
+      if (!left || !right || right.includes("=")) return null;
+      return { left, right };
+    }
+  }
+  return null;
+}
+
+export function symbolicKind(answerType: string | undefined): "expr" | "eqn" | null {
+  if (answerType === "latex" || answerType === "expr") return "expr";
+  if (answerType === "eqn") return "eqn";
+  return null;
+}
+
+export function prepareSymbolicAnswer(
+  answerType: string,
+  expression: string,
+  variablesRaw: string,
+  constantsRaw: string
+) {
+  const kind = symbolicKind(answerType);
+  if (!kind) return null;
+  const variables = parseSymbolList(variablesRaw);
+  const constants = parseConstantMap(constantsRaw);
+  const stored = expression.trim();
+  if (kind === "eqn" && !splitEquation(stored)) {
+    throw new Error("Write the equation as A=B, for example x^2+3x=0.");
+  }
+  const comparable =
+    kind === "eqn"
+      ? (() => {
+          const parts = splitEquation(stored)!;
+          return `(${parts.left})-(${parts.right})`;
+        })()
+      : stored;
+  validateLatexSpec({ expression: comparable, variables, constants });
+  return {
+    latexVariables: variables,
+    latexConstants: constants,
+    latexTolerance: LATEX_TOLERANCE,
+  };
+}
+
+export function judgeEquationAnswer(official: LatexSpec, submission: string): LatexJudgeResult {
+  const stored = splitEquation(official.expression) || { left: official.expression, right: "0" };
+  const given = splitEquation(submission);
+  if (!given) {
+    return { correct: false, reason: "Write the answer as A=B." };
+  }
+  return judgeLatexAnswer(
+    {
+      ...official,
+      expression: `(${stored.left})-(${stored.right})`,
+    },
+    `(${given.left})-(${given.right})`
+  );
+}
+
+export function judgeSymbolicAnswer(
+  answerType: string | undefined,
+  official: LatexSpec,
+  submission: string
+): LatexJudgeResult {
+  if (symbolicKind(answerType) === "eqn") return judgeEquationAnswer(official, submission);
+  return judgeLatexAnswer(official, submission);
+}
+
 export function judgeLatexAnswer(official: LatexSpec, submission: string): LatexJudgeResult {
   let officialFn: Function;
   let userFn: Function;

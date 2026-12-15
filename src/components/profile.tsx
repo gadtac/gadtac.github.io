@@ -27,6 +27,7 @@ import { calculateUserProgress } from "../game/user-progress";
 import { RatedNickname } from "./rated-nickname";
 import { AffiliationFields } from "./affiliation-fields";
 import { BuildingIcon, SchoolIcon } from "./profile-icons";
+import { SchoolLabel } from "./school-label";
 import AccountDeletionDialog from "./account-deletion-dialog";
 import { useLanguage } from "../language";
 import { usePageTitle } from "../page-title";
@@ -1254,7 +1255,7 @@ const Profile = () => {
                   {normalizeAffiliationList(userData?.schools).map((school) => (
                     <AffiliationChip key={`school-${school}`}>
                       <SchoolIcon size={15} />
-                      {school}
+                      <SchoolLabel name={school} />
                     </AffiliationChip>
                   ))}
                   {normalizeAffiliationList(userData?.workplaces).map((workplace) => (

@@ -106,8 +106,25 @@ service cloud.firestore {
         && next.get(request.auth.uid, "").size() <= 40;
     }
 
+    function viewerBlocked(data) {
+      return signedIn()
+        && data.get("ownerUID", "") != request.auth.uid
+        && data.get("blockedViewers", []) is list
+        && request.auth.uid in data.get("blockedViewers", []);
+    }
+
+    function validCourseReactionsUpdate(previous, next) {
+      return signedIn()
+        && next is map
+        && next.keys().hasOnly(["helpful", "insight", "love"])
+        && validReactionListChange(previous.get("helpful", []), next.get("helpful", []))
+        && validReactionListChange(previous.get("insight", []), next.get("insight", []))
+        && validReactionListChange(previous.get("love", []), next.get("love", []));
+    }
+
     function canReadCourse(courseData) {
       return signedIn()
+        && !viewerBlocked(courseData)
         && (
           courseData.get("isPublic", false) == true
           || courseData.get("linkAccess", false) == true
@@ -121,6 +138,7 @@ service cloud.firestore {
 
     function canReadProblemSet(setData) {
       return signedIn()
+        && !viewerBlocked(setData)
         && (
           setData.get("isPublic", false) == true
           || setData.get("linkAccess", false) == true
@@ -479,7 +497,7 @@ service cloud.firestore {
             "content",
             "createdAt"
           ])
-          && request.resource.data.source in ["monoid", "gamma-chat"]
+          && request.resource.data.source in ["monoid", "gamma-chat", "board"]
           && request.resource.data.sourceId is string
           && request.resource.data.sourceTitle is string
           && request.resource.data.author is string
@@ -964,6 +982,47 @@ service cloud.firestore {
         allow delete: if signedIn() && voterId == request.auth.uid;
       }
 
+      match /board/{postId} {
+        allow read: if true;
+        allow create: if signedIn()
+          && request.resource.data.authorId == request.auth.uid
+          && request.resource.data.authorName is string
+          && request.resource.data.authorName.size() > 0
+          && request.resource.data.authorName.size() <= 40
+          && request.resource.data.title is string
+          && request.resource.data.title.size() > 0
+          && request.resource.data.title.size() <= 120
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 20000
+          && request.resource.data.upvotes is list
+          && request.resource.data.downvotes is list
+          && request.resource.data.commentCount == 0;
+        allow update: if signedIn()
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(["upvotes", "downvotes", "commentCount"])
+          && request.resource.data.upvotes is list
+          && request.resource.data.downvotes is list
+          && request.resource.data.commentCount is int
+          && request.resource.data.commentCount >= 0;
+        allow delete: if signedIn()
+          && resource.data.authorId == request.auth.uid;
+
+        match /comments/{commentId} {
+          allow read: if true;
+          allow create: if signedIn()
+            && request.resource.data.authorId == request.auth.uid
+            && request.resource.data.authorName is string
+            && request.resource.data.authorName.size() > 0
+            && request.resource.data.authorName.size() <= 40
+            && request.resource.data.text is string
+            && request.resource.data.text.size() > 0
+            && request.resource.data.text.size() <= 4000;
+          allow delete: if signedIn()
+            && resource.data.authorId == request.auth.uid;
+        }
+      }
+
       match /deltas/{deltaId} {
         allow read: if true;
 
@@ -1098,6 +1157,11 @@ service cloud.firestore {
           /databases/$(database)/documents/localProblems/$(problemId)
         ).data;
         return signedIn()
+          && !(
+            localProblem.get("ownerId", "") != request.auth.uid
+            && localProblem.get("blockedViewers", []) is list
+            && request.auth.uid in localProblem.get("blockedViewers", [])
+          )
           && (
             localProblem.get("isPublic", false) == true
             || localProblem.get("linkAccess", false) == true
@@ -1118,6 +1182,11 @@ service cloud.firestore {
       }
 
       allow read: if signedIn()
+        && !(
+          resource.data.get("ownerId", "") != request.auth.uid
+          && resource.data.get("blockedViewers", []) is list
+          && request.auth.uid in resource.data.get("blockedViewers", [])
+        )
         && (
           resource.data.get("isPublic", false) == true
           || resource.data.get("linkAccess", false) == true
@@ -1138,18 +1207,42 @@ service cloud.firestore {
       allow read: if signedIn()
         && resource.data.ownerId == request.auth.uid;
       allow list: if signedIn()
-        && request.auth.uid in resource.data.readers;
+        && request.auth.uid in resource.data.readers
+        && !(
+          resource.data.get("blockedViewers", []) is list
+          && request.auth.uid in resource.data.get("blockedViewers", [])
+        );
       allow list: if signedIn()
-        && request.auth.uid in resource.data.courseReaders;
+        && request.auth.uid in resource.data.courseReaders
+        && !(
+          resource.data.get("blockedViewers", []) is list
+          && request.auth.uid in resource.data.get("blockedViewers", [])
+        );
 
       // 소유자, 편집 권한자 또는 관리자 수정
       allow update: if signedIn()
+        && request.resource.data.ownerId == resource.data.ownerId
         && (
           isAdmin()
           || request.auth.uid == resource.data.ownerId
-          || isLocalEditor()
-        )
-        && request.resource.data.ownerId == resource.data.ownerId;
+          || (
+            isLocalEditor()
+            && !(
+              resource.data.get("blockedEditors", []) is list
+              && request.auth.uid in resource.data.get("blockedEditors", [])
+            )
+            && !(
+              resource.data.get("blockedViewers", []) is list
+              && request.auth.uid in resource.data.get("blockedViewers", [])
+            )
+            && !request.resource.data.diff(resource.data).affectedKeys()
+              .hasAny(["editorsCanManageNoticePassword", "blockedViewers", "blockedEditors"])
+            && (
+              resource.data.get("editorsCanManageNoticePassword", false) == true
+              || !request.resource.data.diff(resource.data).affectedKeys().hasAny(["noticePasswordHash"])
+            )
+          )
+        );
 
       // 풀이 통계 갱신 (일반 사용자)
       // solvers, numSolvers, numSubmissions, delayedResults 필드만 변경 가능
@@ -1209,12 +1302,79 @@ service cloud.firestore {
         && request.resource.data.participants.size()
           == resource.data.get("participants", []).size() + 1;
 
+      allow update: if signedIn()
+        && resource.data.get("acceptDifficultyVotes", false) == true
+        && request.auth.uid in resource.data.get("solvers", [])
+        && request.resource.data.diff(resource.data)
+          .affectedKeys()
+          .hasOnly(["communityDifficulty", "difficultyVoteCount"])
+        && request.resource.data.communityDifficulty in ["N", "Z", "Q", "R", "C", "H", "O", "S"]
+        && request.resource.data.difficultyVoteCount is int
+        && request.resource.data.difficultyVoteCount >= 1;
+
       // 삭제
       allow delete: if signedIn()
         && (
           isAdmin()
           || request.auth.uid == resource.data.ownerId
         );
+
+      match /board/{postId} {
+        allow read: if canReadLocalProblem();
+        allow create: if canReadLocalProblem()
+          && request.resource.data.authorId == request.auth.uid
+          && request.resource.data.authorName is string
+          && request.resource.data.authorName.size() > 0
+          && request.resource.data.authorName.size() <= 40
+          && request.resource.data.title is string
+          && request.resource.data.title.size() > 0
+          && request.resource.data.title.size() <= 120
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 20000
+          && request.resource.data.upvotes is list
+          && request.resource.data.downvotes is list
+          && request.resource.data.commentCount == 0;
+        allow update: if canReadLocalProblem()
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(["upvotes", "downvotes", "commentCount"])
+          && request.resource.data.upvotes is list
+          && request.resource.data.downvotes is list
+          && request.resource.data.commentCount is int
+          && request.resource.data.commentCount >= 0;
+        allow delete: if signedIn()
+          && resource.data.authorId == request.auth.uid;
+
+        match /comments/{commentId} {
+          allow read: if canReadLocalProblem();
+          allow create: if canReadLocalProblem()
+            && request.resource.data.authorId == request.auth.uid
+            && request.resource.data.authorName is string
+            && request.resource.data.authorName.size() > 0
+            && request.resource.data.authorName.size() <= 40
+            && request.resource.data.text is string
+            && request.resource.data.text.size() > 0
+            && request.resource.data.text.size() <= 4000;
+          allow delete: if signedIn()
+            && resource.data.authorId == request.auth.uid;
+        }
+      }
+
+      match /difficultyVotes/{voterId} {
+        allow read: if canReadLocalProblem();
+        allow create, update: if signedIn()
+          && voterId == request.auth.uid
+          && get(/databases/$(database)/documents/localProblems/$(problemId)).data.get("acceptDifficultyVotes", false) == true
+          && request.auth.uid in get(/databases/$(database)/documents/localProblems/$(problemId)).data.get("solvers", [])
+          && request.resource.data.vote in ["N", "Z", "Q", "R", "C", "H", "O", "S"]
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.nickname is string
+          && request.resource.data.nickname.size() > 0
+          && request.resource.data.nickname.size() <= 40
+          && request.resource.data.comment is string
+          && request.resource.data.comment.size() <= 2000;
+        allow delete: if signedIn() && voterId == request.auth.uid;
+      }
 
       match /editTokens/{token} {
         allow get: if signedIn();
@@ -1237,7 +1397,15 @@ service cloud.firestore {
         allow create: if signedIn()
           && editorUid == request.auth.uid
           && request.resource.data.token is string
-          && exists(/databases/$(database)/documents/localProblems/$(problemId)/editTokens/$(request.resource.data.token));
+          && exists(/databases/$(database)/documents/localProblems/$(problemId)/editTokens/$(request.resource.data.token))
+          && !(
+            get(/databases/$(database)/documents/localProblems/$(problemId)).data.get("blockedEditors", []) is list
+            && request.auth.uid in get(/databases/$(database)/documents/localProblems/$(problemId)).data.get("blockedEditors", [])
+          )
+          && !(
+            get(/databases/$(database)/documents/localProblems/$(problemId)).data.get("blockedViewers", []) is list
+            && request.auth.uid in get(/databases/$(database)/documents/localProblems/$(problemId)).data.get("blockedViewers", [])
+          );
         allow delete: if signedIn()
           && (
             editorUid == request.auth.uid
@@ -1245,6 +1413,20 @@ service cloud.firestore {
               exists(/databases/$(database)/documents/localProblems/$(problemId))
               && get(/databases/$(database)/documents/localProblems/$(problemId)).data.ownerId
                 == request.auth.uid
+            )
+          );
+      }
+
+      match /noticeLock/{lockId} {
+        allow read, create, update, delete: if signedIn()
+          && exists(/databases/$(database)/documents/localProblems/$(problemId))
+          && (
+            get(/databases/$(database)/documents/localProblems/$(problemId)).data.ownerId
+              == request.auth.uid
+            || (
+              exists(/databases/$(database)/documents/localProblems/$(problemId)/editors/$(request.auth.uid))
+              && get(/databases/$(database)/documents/localProblems/$(problemId)).data
+                .get("editorsCanManageNoticePassword", false) == true
             )
           );
       }
@@ -1426,7 +1608,7 @@ service cloud.firestore {
         && request.resource.data.ownerUID == resource.data.ownerUID
         && request.resource.data.diff(resource.data)
           .affectedKeys()
-          .hasOnly(["name", "problems", "ownerName", "isPublic", "sharedWith", "linkAccess"])
+          .hasOnly(["name", "problems", "ownerName", "isPublic", "sharedWith", "linkAccess", "editLinkAccess", "blockedViewers", "blockedEditors"])
         && request.resource.data.name is string
         && request.resource.data.name.size() > 0
         && request.resource.data.name.size() <= 100
@@ -1443,7 +1625,36 @@ service cloud.firestore {
         && (
           !request.resource.data.diff(resource.data).affectedKeys().hasAny(["linkAccess"])
           || request.resource.data.linkAccess is bool
+        )
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(["editLinkAccess"])
+          || request.resource.data.editLinkAccess is bool
+        )
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(["blockedViewers"])
+          || request.resource.data.blockedViewers is list
+        )
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(["blockedEditors"])
+          || request.resource.data.blockedEditors is list
         );
+
+      allow update: if signedIn()
+        && exists(/databases/$(database)/documents/problemSets/$(problemSetId)/editors/$(request.auth.uid))
+        && !(
+          resource.data.get("blockedEditors", []) is list
+          && request.auth.uid in resource.data.get("blockedEditors", [])
+        )
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["name", "problems"])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 100
+        && request.resource.data.problems is list
+        && request.resource.data.problems.size() > 0;
+
+      allow read: if signedIn()
+        && !viewerBlocked(resource.data)
+        && exists(/databases/$(database)/documents/problemSets/$(problemSetId)/editors/$(request.auth.uid));
 
       allow update: if signedIn()
         && resource.data.ownerUID != request.auth.uid
@@ -1454,6 +1665,44 @@ service cloud.firestore {
 
       allow delete: if signedIn()
         && resource.data.ownerUID == request.auth.uid;
+
+      match /editTokens/{token} {
+        allow get: if signedIn();
+        allow list, create, delete: if signedIn()
+          && get(/databases/$(database)/documents/problemSets/$(problemSetId)).data.ownerUID
+            == request.auth.uid;
+      }
+
+      match /editors/{editorUid} {
+        allow get: if signedIn();
+        allow list: if signedIn()
+          && get(/databases/$(database)/documents/problemSets/$(problemSetId)).data.ownerUID
+            == request.auth.uid;
+        allow create: if signedIn()
+          && (
+            get(/databases/$(database)/documents/problemSets/$(problemSetId)).data.ownerUID
+              == request.auth.uid
+            || (
+              editorUid == request.auth.uid
+              && request.resource.data.token is string
+              && exists(/databases/$(database)/documents/problemSets/$(problemSetId)/editTokens/$(request.resource.data.token))
+              && !(
+                get(/databases/$(database)/documents/problemSets/$(problemSetId)).data.get("blockedEditors", []) is list
+                && request.auth.uid in get(/databases/$(database)/documents/problemSets/$(problemSetId)).data.get("blockedEditors", [])
+              )
+              && !(
+                get(/databases/$(database)/documents/problemSets/$(problemSetId)).data.get("blockedViewers", []) is list
+                && request.auth.uid in get(/databases/$(database)/documents/problemSets/$(problemSetId)).data.get("blockedViewers", [])
+              )
+            )
+          );
+        allow delete: if signedIn()
+          && (
+            editorUid == request.auth.uid
+            || get(/databases/$(database)/documents/problemSets/$(problemSetId)).data.ownerUID
+              == request.auth.uid
+          );
+      }
 
       match /votes/{voterUID} {
         function validVoteMutation() {
@@ -1554,7 +1803,7 @@ service cloud.firestore {
         && request.resource.data.ownerUID == resource.data.ownerUID
         && request.resource.data.diff(resource.data)
           .affectedKeys()
-          .hasOnly(["name", "description", "items", "ownerName", "isPublic", "sharedWith", "linkAccess"])
+          .hasOnly(["name", "description", "items", "ownerName", "isPublic", "sharedWith", "linkAccess", "editLinkAccess", "blockedViewers", "blockedEditors"])
         && request.resource.data.name is string
         && request.resource.data.name.size() > 0
         && request.resource.data.name.size() <= 100
@@ -1574,10 +1823,113 @@ service cloud.firestore {
         && (
           !request.resource.data.diff(resource.data).affectedKeys().hasAny(["linkAccess"])
           || request.resource.data.linkAccess is bool
+        )
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(["editLinkAccess"])
+          || request.resource.data.editLinkAccess is bool
+        )
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(["blockedViewers"])
+          || request.resource.data.blockedViewers is list
+        )
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(["blockedEditors"])
+          || request.resource.data.blockedEditors is list
         );
+
+      allow update: if signedIn()
+        && canReadCourse(resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["reactions"])
+        && validCourseReactionsUpdate(
+          resource.data.get("reactions", {}),
+          request.resource.data.get("reactions", {})
+        );
+
+      allow update: if signedIn()
+        && exists(/databases/$(database)/documents/courses/$(courseId)/editors/$(request.auth.uid))
+        && !(
+          resource.data.get("blockedEditors", []) is list
+          && request.auth.uid in resource.data.get("blockedEditors", [])
+        )
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["name", "description", "items"])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 100
+        && request.resource.data.description is string
+        && request.resource.data.description.size() <= 2000
+        && request.resource.data.items is list
+        && request.resource.data.items.size() > 0
+        && request.resource.data.items.size() <= 80;
+
+      allow read: if signedIn()
+        && !viewerBlocked(resource.data)
+        && exists(/databases/$(database)/documents/courses/$(courseId)/editors/$(request.auth.uid));
 
       allow delete: if signedIn()
         && resource.data.ownerUID == request.auth.uid;
+
+      match /editTokens/{token} {
+        allow get: if signedIn();
+        allow list, create, delete: if signedIn()
+          && get(/databases/$(database)/documents/courses/$(courseId)).data.ownerUID
+            == request.auth.uid;
+      }
+
+      match /editors/{editorUid} {
+        allow get: if signedIn();
+        allow list: if signedIn()
+          && get(/databases/$(database)/documents/courses/$(courseId)).data.ownerUID
+            == request.auth.uid;
+        allow create: if signedIn()
+          && (
+            get(/databases/$(database)/documents/courses/$(courseId)).data.ownerUID
+              == request.auth.uid
+            || (
+              editorUid == request.auth.uid
+              && request.resource.data.token is string
+              && exists(/databases/$(database)/documents/courses/$(courseId)/editTokens/$(request.resource.data.token))
+              && !(
+                get(/databases/$(database)/documents/courses/$(courseId)).data.get("blockedEditors", []) is list
+                && request.auth.uid in get(/databases/$(database)/documents/courses/$(courseId)).data.get("blockedEditors", [])
+              )
+              && !(
+                get(/databases/$(database)/documents/courses/$(courseId)).data.get("blockedViewers", []) is list
+                && request.auth.uid in get(/databases/$(database)/documents/courses/$(courseId)).data.get("blockedViewers", [])
+              )
+            )
+          );
+        allow delete: if signedIn()
+          && (
+            editorUid == request.auth.uid
+            || get(/databases/$(database)/documents/courses/$(courseId)).data.ownerUID
+              == request.auth.uid
+          );
+      }
+
+      match /comments/{commentId} {
+        allow read: if canReadCourse(
+          get(/databases/$(database)/documents/courses/$(courseId)).data
+        );
+        allow create: if signedIn()
+          && canReadCourse(get(/databases/$(database)/documents/courses/$(courseId)).data)
+          && request.resource.data.authorUID == request.auth.uid
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 4000
+          && request.resource.data.authorName is string
+          && request.resource.data.createdAt is number
+          && request.resource.data.reactions is map
+          && request.resource.data.reactions.keys().hasOnly(["helpful", "insight", "love"]);
+        allow update: if signedIn()
+          && canReadCourse(get(/databases/$(database)/documents/courses/$(courseId)).data)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["reactions"])
+          && validCourseReactionsUpdate(
+            resource.data.get("reactions", {}),
+            request.resource.data.get("reactions", {})
+          );
+        allow delete: if signedIn()
+          && request.auth.uid == resource.data.authorUID;
+      }
 
       match /progress/{progressUid} {
         allow read, write: if signedIn()

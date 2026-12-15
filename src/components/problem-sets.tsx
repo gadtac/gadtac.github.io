@@ -22,6 +22,7 @@ import { normalizeProblemTags } from "../game/problem-tags";
 import { DIFFICULTY_COLORS, displayDifficulty } from "../game/difficulty";
 import { RatedNickname } from "./rated-nickname";
 import ResourceShareDialog from "./resource-share-dialog";
+import { claimEditAccess, type SharedEditor } from "../game/edit-share";
 import SideMenu from "./sidemenu";
 
 type VoteValue = -1 | 1;
@@ -48,6 +49,9 @@ type ProblemSet = {
   isPublic: boolean;
   sharedWith?: string[];
   linkAccess?: boolean;
+  editLinkAccess?: boolean;
+  blockedViewers?: string[];
+  blockedEditors?: string[];
 };
 
 const Page = styled.main`
@@ -657,6 +661,7 @@ export default function ProblemSets() {
   const [createError, setCreateError] = useState("");
   const [problemSets, setProblemSets] = useState<ProblemSet[]>([]);
   const [shareSet, setShareSet] = useState<ProblemSet | null>(null);
+  const [shareEditors, setShareEditors] = useState<SharedEditor[]>([]);
   const [gadtacProblems, setGadtacProblems] = useState<ProblemSetProblem[]>([]);
   const [localProblems, setLocalProblems] = useState<ProblemSetProblem[]>([]);
   const [activeSetId, setActiveSetId] = useState<string | null>(searchParams.get("open"));
@@ -791,6 +796,13 @@ export default function ProblemSets() {
                 ? data.sharedWith.filter((uid): uid is string => typeof uid === "string")
                 : [],
               linkAccess: data.linkAccess === true,
+              editLinkAccess: data.editLinkAccess === true,
+              blockedViewers: Array.isArray(data.blockedViewers)
+                ? data.blockedViewers.filter((uid): uid is string => typeof uid === "string")
+                : [],
+              blockedEditors: Array.isArray(data.blockedEditors)
+                ? data.blockedEditors.filter((uid): uid is string => typeof uid === "string")
+                : [],
             };
           })
           .sort((left, right) => right.createdAt - left.createdAt);
@@ -855,6 +867,13 @@ export default function ProblemSets() {
       }
     };
 
+    const editToken = searchParams.get("edit");
+    const openId = searchParams.get("open");
+    if (editToken && openId) {
+      void claimEditAccess("problemSets", openId, user.uid, editToken).catch((claimError) => {
+        console.error(claimError);
+      });
+    }
     void loadData();
     return () => {
       active = false;
@@ -1414,11 +1433,12 @@ export default function ProblemSets() {
                     <CompactButton
                           type="button"
                           onClick={() => {
+                            setShareEditors([]);
                             setShareSet(selectedMySet);
                             setMySetsModalOpen(false);
                           }}
                     >
-                          {t("problemSets.sharePrivately")}
+                          {t("notes.manageEditors")}
                     </CompactButton>
                   </VisibilityCell>
                 </DetailHeader>
@@ -1445,7 +1465,7 @@ export default function ProblemSets() {
             </ModalHeader>
 
             <NameField>
-              Problemset name
+              {t("problemSets.name")}
               <TextInput
                 value={setName}
                 onChange={(event) => setSetName(event.target.value)}
@@ -1580,7 +1600,7 @@ export default function ProblemSets() {
                 onClick={saveProblemSet}
                 disabled={saving || addingSharedProblem}
               >
-                {saving ? "Saving..." : "Create Problemset"}
+                {saving ? t("common.loading") : t("problemSets.createTitle")}
               </PrimaryButton>
             </ModalFooter>
           </Modal>
@@ -1594,6 +1614,41 @@ export default function ProblemSets() {
           resourcePath={`/problem-sets?open=${encodeURIComponent(shareSet.id)}`}
           sharedWith={shareSet.sharedWith ?? []}
           linkAccess={shareSet.linkAccess === true}
+          editors={shareEditors}
+          editLinkAccess={shareSet.editLinkAccess === true}
+          blockedViewers={shareSet.blockedViewers ?? []}
+          blockedEditors={shareSet.blockedEditors ?? []}
+          onEditorsChange={setShareEditors}
+          onEditLinkAccessChange={(enabled) => {
+            setProblemSets((current) =>
+              current.map((set) =>
+                set.id === shareSet.id ? { ...set, editLinkAccess: enabled } : set
+              )
+            );
+            setShareSet((current) =>
+              current?.id === shareSet.id ? { ...current, editLinkAccess: enabled } : current
+            );
+          }}
+          onBlockedViewersChange={(uids) => {
+            setProblemSets((current) =>
+              current.map((set) =>
+                set.id === shareSet.id ? { ...set, blockedViewers: uids } : set
+              )
+            );
+            setShareSet((current) =>
+              current?.id === shareSet.id ? { ...current, blockedViewers: uids } : current
+            );
+          }}
+          onBlockedEditorsChange={(uids) => {
+            setProblemSets((current) =>
+              current.map((set) =>
+                set.id === shareSet.id ? { ...set, blockedEditors: uids } : set
+              )
+            );
+            setShareSet((current) =>
+              current?.id === shareSet.id ? { ...current, blockedEditors: uids } : current
+            );
+          }}
           onSharedWithChange={(uids) => {
             setProblemSets((current) =>
               current.map((set) =>

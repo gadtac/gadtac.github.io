@@ -8,7 +8,7 @@ import {
 } from "firebase/firestore";
 import { db } from "../firebase";
 
-export type SavedUtteranceSource = "monoid" | "gamma-chat";
+export type SavedUtteranceSource = "monoid" | "gamma-chat" | "board";
 
 export type SavedUtterance = {
   id: string;

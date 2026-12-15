@@ -4,8 +4,8 @@ import {
   formatConstantMap,
 } from "./latex-answer";
 
-export const CONTEST_ANSWER_TYPES = ["str", "dig3", "dig5", "dig7", "latex"] as const;
-export type ContestAnswerType = (typeof CONTEST_ANSWER_TYPES)[number];
+export const CONTEST_ANSWER_TYPES = ["str", "dig3", "dig5", "dig7", "expr", "eqn"] as const;
+export type ContestAnswerType = (typeof CONTEST_ANSWER_TYPES)[number] | "latex";
 export const CONTEST_DIFFICULTIES = ["0", "N", "Z", "Q", "R", "C", "H", "O", "S"] as const;
 
 export type ContestTimingMode = "fixed" | "personal";

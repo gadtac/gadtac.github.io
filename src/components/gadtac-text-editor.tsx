@@ -178,7 +178,7 @@ export const ButtonRow = styled.div`
 export const Button = styled.button<{ danger?: boolean; warning?: boolean }>`
   padding: 10px 20px;
   background-color: ${(props) =>
-    props.danger ? "#e53935" : props.warning ? "#f57c00" : "#1d9bf0"};
+    props.danger ? "#e53935" : props.warning ? "#f57c00" : "var(--gadtac-accent, #1d9bf0)"};
   color: white;
   font-weight: bold;
   border: none;
@@ -189,7 +189,8 @@ export const Button = styled.button<{ danger?: boolean; warning?: boolean }>`
 
   &:hover {
     background-color: ${(props) =>
-      props.danger ? "#c62828" : props.warning ? "#e65100" : "#1681cc"};
+      props.danger ? "#c62828" : props.warning ? "#e65100" : "var(--gadtac-accent, #1d9bf0)"};
+    filter: ${(props) => (props.danger || props.warning ? "none" : "brightness(0.88)")};
   }
 
   &:disabled {
@@ -273,10 +274,16 @@ export const DeleteIconButton = styled.button`
 
 const EDITOR_LINE_HEIGHT = 1.75;
 
-const PinnedDetails = styled.div`
-  flex-shrink: 0;
-  max-height: 28vh;
-  overflow: auto;
+const EditorDetails = styled.div`
+  width: 90vw;
+  max-width: 1500px;
+  margin: 0 auto 24px;
+  box-sizing: border-box;
+
+  @media (max-width: 700px) {
+    width: calc(100% - 20px);
+    margin: 0 10px 24px;
+  }
 `;
 
 const FormatRow = styled.div`
@@ -400,7 +407,7 @@ const FieldBox = styled.textarea<{ $compact?: boolean }>`
   resize: none;
   overflow: auto;
   background-color: transparent;
-  color: #ffffff;
+  color: var(--gadtac-text, #ffffff);
   font-family: var(--gadtac-reading-font, "Courier New", Courier, monospace);
   line-height: ${EDITOR_LINE_HEIGHT};
   letter-spacing: 0;
@@ -428,7 +435,7 @@ const FieldWrapper = styled.div<{ $compact?: boolean }>`
     display: flex;
     flex-direction: column;
   `}
-  background-color: #1e1e1e;
+  background: var(--editor-ink, #1e1e1e);
   border-radius: ${(props) => (props.$compact ? "8px" : "10px")};
 
   @media (max-width: 700px) {
@@ -443,8 +450,8 @@ const PreviewBox = styled.div`
   padding: 20px;
   padding-bottom: calc(20px + var(--gadtac-scroll-pad, 0px));
   overflow-y: auto;
-  background-color: rgb(0, 57, 32);
-  color: #ffffff;
+  background: var(--chalkboard-background, rgb(0, 57, 32));
+  color: var(--gadtac-text, #ffffff);
   font-size: 16px;
   line-height: 1.85;
   border-radius: 10px;
@@ -459,7 +466,7 @@ const PreviewBox = styled.div`
     margin: 1em 0 0.45em;
     font-weight: 800;
     line-height: 1.3;
-    color: #fff;
+    color: var(--gadtac-text, #fff);
   }
   h1 { font-size: 2em; }
   h2 { font-size: 1.55em; }
@@ -477,7 +484,7 @@ const PreviewBox = styled.div`
     display: list-item;
     margin: 0.15em 0;
   }
-  li::marker { color: #fff; }
+  li::marker { color: var(--gadtac-text, #fff); }
   code {
     background-color: #333;
     color: #ffd700;
@@ -495,15 +502,15 @@ const PreviewBox = styled.div`
   blockquote {
     margin: 10px 0;
     padding-left: 15px;
-    border-left: 4px solid #1d9bf0;
-    color: #aaa;
+    border-left: 4px solid var(--gadtac-accent, #1d9bf0);
+    color: var(--gadtac-muted, #aaa);
     font-style: italic;
   }
   em, i { font-style: italic; }
   strong, b { font-weight: bold; }
   u { text-decoration: underline; }
   del, s { text-decoration: line-through; }
-  a { color: #7ec8ff; text-decoration: underline; }
+  a { color: var(--gadtac-link, #7ec8ff); text-decoration: underline; }
   hr {
     display: block;
     border: none;
@@ -1604,6 +1611,7 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
     );
 
     return (
+      <>
       <EditorPage>
         {showFindWidget && (
           <FindReplaceWidget
@@ -1732,8 +1740,6 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
         )}
         </EditorBody>
 
-        {children ? <PinnedDetails>{children}</PinnedDetails> : null}
-
         <ButtonRow>
           {toolbar}
           <Button type="button" onClick={() => setShowEditorSettingsModal(true)}>
@@ -1802,6 +1808,8 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
           }}
         />
       </EditorPage>
+      {children ? <EditorDetails>{children}</EditorDetails> : null}
+      </>
     );
   }
 );
