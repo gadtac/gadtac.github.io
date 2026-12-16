@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   createUserWithEmailAndPassword,
+  deleteUser,
   updateProfile,
 } from "firebase/auth";
 import { collection, doc, serverTimestamp, query, where, getDocs, setDoc, updateDoc } from "firebase/firestore";
@@ -99,17 +100,22 @@ export default function CreateAccount() {
   
     try {
       setLoading(true);
-  
-      // Check if the nickname is unique
-      const nicknameQuery = query(collection(db, "users"), where("nickname", "==", nickname));
-      const nicknameSnapshot = await getDocs(nicknameQuery);
-  
-      if (!nicknameSnapshot.empty) {
-        setError(t("auth.nicknameTaken"));
-        return;
-      }
-  
+
       const credentials = await createUserWithEmailAndPassword(auth, email, password);
+      try {
+        const nicknameSnapshot = await getDocs(
+          query(collection(db, "users"), where("nickname", "==", nickname))
+        );
+        if (!nicknameSnapshot.empty) {
+          await deleteUser(credentials.user);
+          setError(t("auth.nicknameTaken"));
+          return;
+        }
+      } catch (nicknameError) {
+        await deleteUser(credentials.user).catch(() => undefined);
+        throw nicknameError;
+      }
+
       await setDoc(doc(db, "users", credentials.user.uid), {
         email: email.trim().toLowerCase(),
         id: credentials.user.uid,
@@ -183,7 +189,16 @@ export default function CreateAccount() {
       navigate("/login");
     } catch (e) {
       console.error("Error creating account:", e);
-      setError(t("auth.createError"));
+      const code = e && typeof e === "object" && "code" in e ? String(e.code) : "";
+      if (code === "auth/email-already-in-use") setError(t("auth.emailTaken"));
+      else if (code === "auth/invalid-email") setError(t("auth.invalidEmail"));
+      else if (code === "auth/weak-password") setError(t("auth.passwordLength"));
+      else if (
+        code === "auth/web-storage-unsupported" ||
+        code === "auth/operation-not-supported-in-this-environment"
+      ) {
+        setError(t("auth.browserStorage"));
+      } else setError(t("auth.createError"));
     } finally {
       setLoading(false);
     }
