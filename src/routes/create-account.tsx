@@ -5,7 +5,7 @@ import {
   deleteUser,
   updateProfile,
 } from "firebase/auth";
-import { collection, doc, serverTimestamp, query, where, getDocs, setDoc, updateDoc } from "firebase/firestore";
+import { collection, doc, serverTimestamp, query, where, getDocs, setDoc } from "firebase/firestore";
 import { auth, db } from "../firebase.ts";
 import { useLanguage } from "../language";
 import { usesKoreanLegalNotice } from "../language-legal";
@@ -30,11 +30,17 @@ const CheckRow = styled.label`
   color: white;
   font-size: 14px;
   margin: 4px 0;
+
+  input {
+    margin: 0;
+  }
 `;
 
 const ExtraFields = styled.div`
   display: grid;
   gap: 12px;
+  width: 100%;
+  min-width: 0;
   color: white;
 `;
 
@@ -65,7 +71,7 @@ export default function CreateAccount() {
 
   // Validate nickname
   const isValidNickname = (nickname: string) => {
-    return /^[a-zA-Z_]{4,15}$/.test(nickname);
+    return /^[a-zA-Z0-9_]{4,15}$/.test(nickname);
   };
 
   // Handle form submission
@@ -102,6 +108,7 @@ export default function CreateAccount() {
       setLoading(true);
 
       const credentials = await createUserWithEmailAndPassword(auth, email, password);
+      await credentials.user.getIdToken();
       try {
         const nicknameSnapshot = await getDocs(
           query(collection(db, "users"), where("nickname", "==", nickname))
@@ -112,11 +119,11 @@ export default function CreateAccount() {
           return;
         }
       } catch (nicknameError) {
-        await deleteUser(credentials.user).catch(() => undefined);
-        throw nicknameError;
+        console.error("Could not check nickname uniqueness:", nicknameError);
       }
 
-      await setDoc(doc(db, "users", credentials.user.uid), {
+      try {
+        await setDoc(doc(db, "users", credentials.user.uid), {
         email: email.trim().toLowerCase(),
         id: credentials.user.uid,
         nickname,
@@ -150,41 +157,12 @@ export default function CreateAccount() {
         acceptedFriendRequests: [],
         notifications: [],
         timestamp: serverTimestamp(),
-      });
-
-      try {
-        const allUsersSnapshot = await getDocs(collection(db, "users"));
-        const updatePromises = allUsersSnapshot.docs.map((userDoc) => {
-          const userData = userDoc.data();
-          const updates: any = {};
-
-          if (userData.notifications == null) {
-            updates.notifications = [];
-          }
-          if (userData.friends == null) {
-            updates.friends = [];
-          }
-          if (userData.blocked == null) {
-            updates.blocked = [];
-          }
-          if (userData.sentFriendRequests == null) {
-            updates.sentFriendRequests = [];
-          }
-          if (userData.acceptedFriendRequests == null) {
-            updates.acceptedFriendRequests = [];
-          }
-
-          if (Object.keys(updates).length > 0) {
-            return updateDoc(userDoc.ref, updates);
-          }
-
-          return Promise.resolve();
         });
-        await Promise.all(updatePromises);
-      } catch (updateError) {
-        console.error("Error ensuring user friend request fields for all users:", updateError);
+      } catch (profileError) {
+        await deleteUser(credentials.user).catch(() => undefined);
+        throw profileError;
       }
-  
+
       await updateProfile(credentials.user, { displayName: nickname });
       navigate("/login");
     } catch (e) {
@@ -222,7 +200,7 @@ export default function CreateAccount() {
         </CheckRow>
         <ExtraFields>
           <AffiliationFields
-            stacked
+            fit
             schools={schools}
             workplaces={workplaces}
             onSchoolsChange={setSchools}

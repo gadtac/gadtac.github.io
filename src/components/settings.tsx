@@ -193,7 +193,7 @@ const SlideInner = styled.div`
   min-height: 0;
 `;
 
-const NICKNAME_PATTERN = /^[a-zA-Z_]{4,15}$/;
+const NICKNAME_PATTERN = /^[a-zA-Z0-9_]{4,15}$/;
 
 export default function Settings() {
   const { t } = useLanguage();

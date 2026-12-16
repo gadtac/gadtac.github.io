@@ -11,12 +11,13 @@ import { KOREAN_SCHOOLS, visitingFromKorea } from "../game/korean-schools";
 import { useLanguage } from "../language";
 import { SchoolLabel } from "./school-label";
 
-const Grid = styled.div`
+const Grid = styled.div<{ $fit?: boolean }>`
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 18px;
-  width: 520px;
+  width: ${({ $fit }) => ($fit ? "100%" : "520px")};
   max-width: 100%;
+  min-width: 0;
 `;
 
 const Block = styled.div`
@@ -100,10 +101,10 @@ const Suggestion = styled.button`
 `;
 
 const AddButton = styled.button`
-  width: 72px;
+  width: 100%;
   border: 0;
   border-radius: 999px;
-  padding: 7px 16px;
+  padding: 7px 0;
   background: rgba(79, 139, 255, 0.9);
   color: white;
   font-size: 13px;
@@ -204,14 +205,16 @@ export function AffiliationFields({
   workplaces,
   onSchoolsChange,
   onWorkplacesChange,
+  fit = false,
 }: {
   schools: string[];
   workplaces: string[];
   onSchoolsChange: (next: string[]) => void;
   onWorkplacesChange: (next: string[]) => void;
+  fit?: boolean;
 }) {
   return (
-    <Grid>
+    <Grid $fit={fit}>
       <AffiliationEditor
         label="Schools"
         icon={<SchoolIcon size={16} />}
