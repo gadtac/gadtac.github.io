@@ -646,6 +646,23 @@ type TextFieldHistory = {
 
 const MAX_UNDO_STEPS = 100;
 
+function mapSelectionOffset(previous: string, next: string, offset: number) {
+  const clamped = Math.max(0, Math.min(offset, previous.length));
+  let start = 0;
+  while (start < previous.length && start < next.length && previous[start] === next[start]) {
+    start += 1;
+  }
+  let endPrev = previous.length;
+  let endNext = next.length;
+  while (endPrev > start && endNext > start && previous[endPrev - 1] === next[endNext - 1]) {
+    endPrev -= 1;
+    endNext -= 1;
+  }
+  if (clamped <= start) return clamped;
+  if (clamped >= endPrev) return clamped + (endNext - endPrev);
+  return endNext;
+}
+
 function firstDifferentIndex(previous: string, next: string) {
   let index = 0;
   while (
@@ -753,6 +770,10 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
     const mainPearlRef = useRef<HTMLDivElement>(null);
     const extraPearlRef = useRef<HTMLDivElement>(null);
     const copyBuffersRef = useRef<string[]>(Array.from({ length: MAX_PAIR_SLOTS }, () => ""));
+    const caretRef = useRef({
+      main: { value, start: 0, end: 0 },
+      extra: { value: extra?.value ?? "", start: 0, end: 0 },
+    });
     const historyRef = useRef({
       main: { value, undo: [] as TextHistoryEntry[], redo: [] as TextHistoryEntry[] },
       extra: {
@@ -765,6 +786,17 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
     useLayoutEffect(() => {
       const textarea = mainRef.current;
       if (!textarea) return;
+      const previous = caretRef.current.main;
+      if (previous.value !== value && document.activeElement === textarea) {
+        const start = mapSelectionOffset(previous.value, value, previous.start);
+        const end = mapSelectionOffset(previous.value, value, previous.end);
+        textarea.setSelectionRange(start, end);
+      }
+      caretRef.current.main = {
+        value,
+        start: textarea.selectionStart,
+        end: textarea.selectionEnd,
+      };
       setScrollPastEndPad(textarea.parentElement, textarea.clientHeight);
       if (followBottomRef.current) {
         scrollTextareaToOffset(textarea, textarea.selectionEnd);
@@ -774,6 +806,23 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
       editorScrollRef.current = textarea.scrollTop;
       syncOverlays(textarea, [mainHighlightRef.current, mainPearlRef.current]);
     }, [value]);
+
+    useLayoutEffect(() => {
+      const textarea = extraRef.current;
+      const nextValue = extra?.value ?? "";
+      if (!textarea) return;
+      const previous = caretRef.current.extra;
+      if (previous.value !== nextValue && document.activeElement === textarea) {
+        const start = mapSelectionOffset(previous.value, nextValue, previous.start);
+        const end = mapSelectionOffset(previous.value, nextValue, previous.end);
+        textarea.setSelectionRange(start, end);
+      }
+      caretRef.current.extra = {
+        value: nextValue,
+        start: textarea.selectionStart,
+        end: textarea.selectionEnd,
+      };
+    }, [extra?.value]);
 
     useLayoutEffect(() => {
       const textarea = mainRef.current;
@@ -1592,7 +1641,18 @@ const GadtacTextEditor = forwardRef<GadtacTextEditorHandle, GadtacTextEditorProp
               textarea.selectionEnd >= next.length;
             if (!compact) editorScrollRef.current = textarea.scrollTop;
             recordFieldChange(textarea, next, changeStart, changeStart);
+            const caret = compact ? caretRef.current.extra : caretRef.current.main;
+            caret.value = next;
+            caret.start = textarea.selectionStart;
+            caret.end = textarea.selectionEnd;
             fieldOnChange(next);
+          }}
+          onSelect={(event) => {
+            const textarea = event.currentTarget;
+            const caret = compact ? caretRef.current.extra : caretRef.current.main;
+            caret.start = textarea.selectionStart;
+            caret.end = textarea.selectionEnd;
+            caret.value = textarea.value;
           }}
           onScroll={(event) => {
             const textarea = event.currentTarget;

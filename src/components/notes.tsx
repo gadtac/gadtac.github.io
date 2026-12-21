@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useNavigate, useSearchParams } from "react-router-dom";
 import styled from "styled-components";
 import {
@@ -104,6 +104,9 @@ import {
   type PortfolioFolder,
   type PortfolioOrganization,
 } from "../game/portfolio-folders";
+import { useDocumentCollab } from "./use-document-collab";
+import CollabPresence from "./collab-presence";
+import type { CollabSnapshot } from "../game/document-collab";
 
 type Notebook = {
   id: string;
@@ -538,6 +541,7 @@ export default function Notes() {
   const editorRef = useRef<GadtacTextEditorHandle>(null);
 
   const [user, setUser] = useState<User | null>(null);
+  const [collabName, setCollabName] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [readonly, setReadonly] = useState(false);
@@ -794,6 +798,20 @@ export default function Notes() {
       unsubscribe();
     };
   }, [auth, navigate]);
+
+  useEffect(() => {
+    if (!user) {
+      setCollabName("");
+      return;
+    }
+    let cancelled = false;
+    void editorLabel(user.uid, user.displayName || "").then((label) => {
+      if (!cancelled) setCollabName(label);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
 
   const loadEditors = async (
     collectionName: "notebooks" | "localProblems",
@@ -2289,6 +2307,74 @@ export default function Notes() {
     );
   };
 
+  const collabDocumentId = isLocalProblemMode ? localProblemEditor.projectId : currentProjectId;
+  const collabReadonly = isLocalProblemMode ? localProblemEditor.readonly : readonly;
+  const collabPages = isLocalProblemMode
+    ? localProblemEditor.pages
+    : kind === "notebook"
+      ? flushNotebookPages()
+      : pages;
+  const collabSnapshot = useMemo<CollabSnapshot>(
+    () => ({
+      title: isLocalProblemMode ? localProblemEditor.title : title,
+      kind: isLocalProblemMode ? "localProblem" : kind,
+      pages: collabPages.length > 0 ? collabPages : [""],
+      items: isLocalProblemMode ? [] : items,
+      cards: isLocalProblemMode ? [] : cards,
+      grid: isLocalProblemMode ? emptyGrid() : grid,
+      notice,
+    }),
+    [
+      cards,
+      collabPages,
+      grid,
+      isLocalProblemMode,
+      items,
+      kind,
+      localProblemEditor.pages,
+      localProblemEditor.title,
+      notice,
+      title,
+    ],
+  );
+  const collabPeers = useDocumentCollab({
+    enabled: Boolean(user && collabDocumentId && !collabReadonly && !showList && !accessDenied),
+    collectionName: isLocalProblemMode ? "localProblems" : "notebooks",
+    documentId: collabDocumentId,
+    uid: user?.uid ?? "",
+    name: collabName,
+    pageIndex: isLocalProblemMode ? localProblemEditor.pageIndex : pageIndex,
+    snapshot: collabSnapshot,
+    onRemote: (remote) => {
+      if (isLocalProblemMode) {
+        localProblemEditor.applyRemote(remote.title, remote.pages);
+        setNotice(remote.notice);
+        if (remote.notice.trim()) setNoticeEnabled(true);
+        return;
+      }
+      setTitle(remote.title);
+      setNotice(remote.notice);
+      if (remote.notice.trim()) setNoticeEnabled(true);
+      if (kind === "list") {
+        setItems(remote.items);
+        return;
+      }
+      if (kind === "spreadsheet") {
+        setGrid(remote.grid.length > 0 ? remote.grid : emptyGrid());
+        return;
+      }
+      if (kind === "flashcard") {
+        setCards(remote.cards);
+        return;
+      }
+      const nextPages = remote.pages.length > 0 ? remote.pages : [""];
+      const nextIndex = Math.min(Math.max(0, pageIndex), nextPages.length - 1);
+      setPages(nextPages);
+      setPageIndex(nextIndex);
+      setInput(nextPages[nextIndex] || "");
+    },
+  });
+
   if (accessDenied) {
     return (
       <>
@@ -2397,6 +2483,7 @@ export default function Notes() {
         }
         statusAction={
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", flexShrink: 0, justifyContent: "flex-end" }}>
+            <CollabPresence peers={collabPeers} />
             {user && showList ? (
               <MarkButton type="button" aria-label="Hide my portfolio" onClick={() => setShowList(false)}>
                 ×

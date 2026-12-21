@@ -769,6 +769,83 @@ service cloud.firestore {
             && get(/databases/$(database)/documents/notebooks/$(notebookId)).data.get("editorsCanManageNoticePassword", false) == true
           );
       }
+
+      function notebookLiveData() {
+        return get(/databases/$(database)/documents/notebooks/$(notebookId)).data;
+      }
+
+      function canEditNotebookLive() {
+        return signedIn()
+          && exists(/databases/$(database)/documents/notebooks/$(notebookId))
+          && !(
+            notebookLiveData().get("blockedViewers", []) is list
+            && request.auth.uid in notebookLiveData().get("blockedViewers", [])
+          )
+          && !(
+            notebookLiveData().get("blockedEditors", []) is list
+            && request.auth.uid in notebookLiveData().get("blockedEditors", [])
+          )
+          && (
+            isAdmin()
+            || notebookLiveData().owner == request.auth.uid
+            || (
+              notebookLiveData().authors is list
+              && request.auth.uid in notebookLiveData().authors
+            )
+            || exists(/databases/$(database)/documents/notebooks/$(notebookId)/editors/$(request.auth.uid))
+            || notebookLiveData().get("editLinkAccess", false) == true
+          );
+      }
+
+      match /collab/{docId} {
+        allow read: if canEditNotebookLive();
+        allow create, update: if canEditNotebookLive()
+          && request.resource.data.keys().hasOnly(["seeded", "by", "createdAt", "update", "updatedAt"])
+          && (
+            !request.resource.data.keys().hasAny(["by"])
+            || request.resource.data.by == request.auth.uid
+          )
+          && (
+            !request.resource.data.keys().hasAny(["update"])
+            || (
+              request.resource.data.update is string
+              && request.resource.data.update.size() > 0
+              && request.resource.data.update.size() <= 900000
+            )
+          );
+        allow delete: if canEditNotebookLive();
+      }
+
+      match /collabUpdates/{updateId} {
+        allow read: if canEditNotebookLive();
+        allow create: if canEditNotebookLive()
+          && request.resource.data.keys().hasOnly(["uid", "update", "createdAt"])
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.update is string
+          && request.resource.data.update.size() > 0
+          && request.resource.data.update.size() <= 900000
+          && request.resource.data.createdAt is number;
+        allow delete: if canEditNotebookLive();
+      }
+
+      match /collabPresence/{presenceUid} {
+        allow read: if canEditNotebookLive();
+        allow create, update: if canEditNotebookLive()
+          && presenceUid == request.auth.uid
+          && request.resource.data.keys().hasOnly(["uid", "name", "color", "pageIndex", "updatedAt"])
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && request.resource.data.name.size() <= 40
+          && request.resource.data.color is string
+          && request.resource.data.color.size() > 0
+          && request.resource.data.color.size() <= 16
+          && request.resource.data.pageIndex is int
+          && request.resource.data.pageIndex >= 0
+          && request.resource.data.updatedAt is number;
+        allow delete: if signedIn()
+          && (presenceUid == request.auth.uid || canEditNotebookLive());
+      }
     }
 
 
@@ -1429,6 +1506,78 @@ service cloud.firestore {
                 .get("editorsCanManageNoticePassword", false) == true
             )
           );
+      }
+
+      function localLiveData() {
+        return get(/databases/$(database)/documents/localProblems/$(problemId)).data;
+      }
+
+      function canEditLocalLive() {
+        return signedIn()
+          && exists(/databases/$(database)/documents/localProblems/$(problemId))
+          && !(
+            localLiveData().get("blockedViewers", []) is list
+            && request.auth.uid in localLiveData().get("blockedViewers", [])
+          )
+          && !(
+            localLiveData().get("blockedEditors", []) is list
+            && request.auth.uid in localLiveData().get("blockedEditors", [])
+          )
+          && (
+            isAdmin()
+            || localLiveData().ownerId == request.auth.uid
+            || exists(/databases/$(database)/documents/localProblems/$(problemId)/editors/$(request.auth.uid))
+          );
+      }
+
+      match /collab/{docId} {
+        allow read: if canEditLocalLive();
+        allow create, update: if canEditLocalLive()
+          && request.resource.data.keys().hasOnly(["seeded", "by", "createdAt", "update", "updatedAt"])
+          && (
+            !request.resource.data.keys().hasAny(["by"])
+            || request.resource.data.by == request.auth.uid
+          )
+          && (
+            !request.resource.data.keys().hasAny(["update"])
+            || (
+              request.resource.data.update is string
+              && request.resource.data.update.size() > 0
+              && request.resource.data.update.size() <= 900000
+            )
+          );
+        allow delete: if canEditLocalLive();
+      }
+
+      match /collabUpdates/{updateId} {
+        allow read: if canEditLocalLive();
+        allow create: if canEditLocalLive()
+          && request.resource.data.keys().hasOnly(["uid", "update", "createdAt"])
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.update is string
+          && request.resource.data.update.size() > 0
+          && request.resource.data.update.size() <= 900000
+          && request.resource.data.createdAt is number;
+        allow delete: if canEditLocalLive();
+      }
+
+      match /collabPresence/{presenceUid} {
+        allow read: if canEditLocalLive();
+        allow create, update: if canEditLocalLive()
+          && presenceUid == request.auth.uid
+          && request.resource.data.keys().hasOnly(["uid", "name", "color", "pageIndex", "updatedAt"])
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && request.resource.data.name.size() <= 40
+          && request.resource.data.color is string
+          && request.resource.data.color.size() > 0
+          && request.resource.data.color.size() <= 16
+          && request.resource.data.pageIndex is int
+          && request.resource.data.pageIndex >= 0
+          && request.resource.data.updatedAt is number;
+        allow delete: if signedIn()
+          && (presenceUid == request.auth.uid || canEditLocalLive());
       }
 
       match /deltas/{deltaId} {

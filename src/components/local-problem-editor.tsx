@@ -225,6 +225,7 @@ export type LocalProblemEditorState = {
   setPageCount: (count: number) => void;
   addPage: () => void;
   deletePage: () => void;
+  applyRemote: (title: string, pages: string[]) => void;
   status: string;
   projectId: string | null;
   canShare: boolean;
@@ -1144,6 +1145,15 @@ export function useLocalProblemEditor({
     setInput(next[nextIndex] || "");
   };
 
+  const applyRemote = (nextTitle: string, nextPages: string[]) => {
+    const pagesNext = nextPages.length > 0 ? nextPages : [""];
+    const nextIndex = Math.min(Math.max(0, pageIndex), pagesNext.length - 1);
+    setTitle(nextTitle);
+    setPages(pagesNext);
+    setPageIndex(nextIndex);
+    setInput(pagesNext[nextIndex] || "");
+  };
+
   const shareDialog = null;
 
   return {
@@ -1158,6 +1168,7 @@ export function useLocalProblemEditor({
     setPageCount,
     addPage,
     deletePage,
+    applyRemote,
     status: currentProjectId
       ? `${readonly ? "Viewing" : "Editing"} "${title.trim() || currentProjectId}"`
       : loading
